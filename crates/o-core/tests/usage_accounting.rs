@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 
 use o_core::run::plan::ProviderId;
@@ -53,6 +54,51 @@ fn parent_only_and_interrupted_messages_remain_partial_and_do_not_duplicate_a_me
     let partial = parent.calculate(&[], &home, "p", "raw", "2026-11-12T01:01:00Z", true, vec![]).unwrap().unwrap();
     assert_eq!(partial.input, 17.0);
     assert!(!partial.complete);
+}
+
+#[test]
+fn interrupted_journal_append_preserves_the_baseline_and_allows_retries() {
+    for (label, tail) in [("missing-newline", &b""[..]), ("partial-json", &b"{\"model\":\"\xed\x95"[..])] {
+        let home = home(label);
+        let profile = home.join("profile");
+        let path = home.join("usage-journal.jsonl");
+        let mut first = Collector::new(ProviderId::Claude, None, false, "2026-11-12T01:00:00Z".into());
+        first.observe(&report(90, 190, 8));
+        let one = first.settle(&home, &profile, "one", "raw", "2026-11-12T01:01:00Z", true, vec![]).unwrap().unwrap();
+        if tail.is_empty() {
+            let mut bytes = fs::read(&path).unwrap();
+            assert_eq!(bytes.pop(), Some(b'\n'));
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(accounting::read_journal(&home).unwrap(), std::slice::from_ref(&one));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        } else {
+            fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(tail).unwrap();
+        }
+
+        let mut next = Collector::new(ProviderId::Claude, Some("shared".into()), false, "2026-11-12T02:00:00Z".into());
+        next.observe(&report(120, 240, 10));
+        let settle = || next.settle(&home, &profile, "two", "raw", "2026-11-12T02:01:00Z", true, vec![]).unwrap().unwrap();
+        let two = settle();
+        assert_eq!((two.input, two.cached, two.output), (30.0, 50.0, 2.0));
+        assert_eq!(settle(), two);
+        assert_eq!(accounting::read_journal(&home).unwrap(), vec![one, two]);
+        if !tail.is_empty() {
+            assert!(fs::read_dir(&home).unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("usage-journal.partial-") && fs::read(entry.path()).unwrap() == tail));
+        }
+    }
+}
+
+#[test]
+fn journal_with_a_corrupt_terminated_record_is_left_intact() {
+    let home = home("corrupt-journal");
+    let path = home.join("usage-journal.jsonl");
+    let collector = Collector::new(ProviderId::Claude, Some("session".into()), false, "2026-11-12T01:00:00Z".into());
+    collector.settle(&home, &home, "one", "raw", "2026-11-12T01:01:00Z", true, vec![]).unwrap();
+    let bytes = [b"{\"incomplete\":\n".as_slice(), &fs::read(&path).unwrap()].concat();
+    fs::write(&path, &bytes).unwrap();
+    assert!(accounting::read_journal(&home).is_err());
+    assert!(collector.settle(&home, &home, "two", "raw", "2026-11-12T01:01:00Z", true, vec![]).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
 }
 
 #[test]

@@ -11,6 +11,7 @@ use crate::run::events::{CardInfo, CardStatus, OEvent};
 use crate::run::plan::{Card, Plan};
 use crate::run::mode::{Profile, RunMode};
 use crate::run::store::{self, is_clean, is_run_id, read_events, read_plan, run_dir, run_is_live};
+use crate::usage::fallback;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,6 +87,29 @@ impl Input {
             None => target_with_depth(home, &self.source, &self.card, 0, Some(&self.sources)),
         }
     }
+
+    pub(super) fn bind(&self, run: &mut super::input::RunInput, target: &Target) -> io::Result<()> {
+        let [card] = run.plan.cards.as_mut_slice() else { return Err(io::Error::other("후속 작업 정보가 바뀌었습니다")) };
+        if card.id != target.card.id || run.plan.project != target.project || run.mode.clean() != target.clean || run.mode.yolo {
+            return Err(io::Error::other("후속 작업 정보가 바뀌었습니다"));
+        }
+        if card.provider == target.card.provider && card.model == target.card.model { return Ok(()); }
+        let model = target.card.model.clone().filter(|_| self.queued_behind).ok_or_else(|| io::Error::other("후속 작업 정보가 바뀌었습니다"))?;
+        store::append_event(&run.home, &run.id, &OEvent::CardFallback {
+            at: crate::sys::js::now_iso(), card_id: card.id.clone(), from: card.provider, from_model: card.model.clone(),
+            target: fallback::Target { provider: target.card.provider, model }, reason: "대기 중 이전 작업이 자동 전환됨".into(),
+        })?;
+        card.provider = target.card.provider;
+        card.model.clone_from(&target.card.model);
+        Ok(())
+    }
+}
+
+fn switches<'a>(events: &'a [OEvent], card: &'a str) -> impl DoubleEndedIterator<Item = (usize, &'a fallback::Target)> + 'a {
+    events.iter().enumerate().filter_map(move |(index, event)| match event {
+        OEvent::CardFallback { card_id, target, .. } if card_id == card => Some((index, target)),
+        _ => None,
+    })
 }
 
 /// Uses only O's saved run, never a caller-provided executable, session or workspace.
@@ -93,7 +117,7 @@ pub fn target(home: &Path, run: &str, card: &str) -> Result<Target, String> {
     target_with_depth(home, run, card, 0, None)
 }
 
-fn target_with_depth(home: &Path, run: &str, card: &str, depth: usize, sources: Option<&[Source]>) -> Result<Target, String> {
+fn target_with_depth(home: &Path, run: &str, card_id: &str, depth: usize, sources: Option<&[Source]>) -> Result<Target, String> {
     if depth > 32 { return Err("후속 작업 연결이 너무 깊습니다".into()); }
     if !is_run_id(run) { return Err("실행 ID가 올바르지 않습니다".into()); }
     let source = match sources {
@@ -101,16 +125,10 @@ fn target_with_depth(home: &Path, run: &str, card: &str, depth: usize, sources: 
         None => Source::read(home, run)?,
     };
     let plan = source.plan;
-    let index = plan.cards.iter().position(|item| item.id == card).ok_or("해당 작업을 찾지 못했습니다")?;
-    let requested = plan.cards[index].clone();
-    let mut card = requested.clone();
+    let index = plan.cards.iter().position(|item| item.id == card_id).ok_or("해당 작업을 찾지 못했습니다")?;
+    let mut card = plan.cards[index].clone();
     if crate::providers::get(card.provider).terminal_card() { return Err("터미널 카드는 후속 지시를 받지 않습니다".into()); }
     let events = read_events(home, run);
-    let switched = events.iter().enumerate().rev().find_map(|(index, event)| match event {
-        OEvent::CardFallback { card_id, target, .. } if card_id == &card.id => Some((index, target)),
-        _ => None,
-    });
-    if let Some((_, target)) = switched { card.provider = target.provider; card.model = Some(target.model.clone()); }
     let last_end = events.iter().rev().find_map(|event| match event {
         OEvent::CardEnd { card_id, status, result, exit_code, .. } if card_id == &card.id => Some((*status, result.as_deref(), *exit_code)),
         _ => None,
@@ -124,6 +142,24 @@ fn target_with_depth(home: &Path, run: &str, card: &str, depth: usize, sources: 
         || ended.is_none() {
         return Err("이전 작업이 아직 실행 중이거나 정상적으로 종료되지 않았습니다".into());
     }
+    let previous = source.previous.map(|(run, id)| target_with_depth(home, &run, &id, depth + 1, sources)).transpose()?;
+    let mut switches = switches(&events, card_id);
+    if let Some(previous) = &previous {
+        if previous.card.id != card.id || previous.project != plan.project || previous.clean != source.clean {
+            return Err("기존 후속 작업 정보가 바뀌었습니다".into());
+        }
+        if previous.card.provider != card.provider || previous.card.model != card.model {
+            // The runner records the queued continuation's inherited target before any attempt of its own.
+            let Some((_, inherited)) = switches.next() else { return Err("기존 후속 작업 정보가 바뀌었습니다".into()) };
+            if inherited.provider != previous.card.provider || Some(inherited.model.as_str()) != previous.card.model.as_deref() {
+                return Err("기존 후속 작업 정보가 바뀌었습니다".into());
+            }
+            card.provider = inherited.provider;
+            card.model = Some(inherited.model.clone());
+        }
+    }
+    let switched = switches.next_back();
+    if let Some((_, target)) = switched { card.provider = target.provider; card.model = Some(target.model.clone()); }
     let mut session = events.iter().skip(switched.map_or(0, |(index, _)| index + 1)).rev().find_map(|event| match event {
         OEvent::CardSession { card_id, session_id, .. } if card_id == &card.id => Some(session_id.clone()),
         _ => None,
@@ -131,11 +167,7 @@ fn target_with_depth(home: &Path, run: &str, card: &str, depth: usize, sources: 
     // A follow-up of a fresh start (an interrupted card up the chain) that reported no session of
     // its own starts fresh too.
     let mut fresh = interrupted || (switched.is_some() && session.is_none());
-    let workspace = if let Some(reference) = source.previous {
-        let previous = target_with_depth(home, &reference.0, &reference.1, depth + 1, sources)?;
-        if previous.card.id != requested.id || previous.card.provider != requested.provider || previous.card.model != requested.model || previous.project != plan.project || previous.clean != source.clean {
-            return Err("기존 후속 작업 정보가 바뀌었습니다".into());
-        }
+    let workspace = if let Some(previous) = previous {
         if session.is_none() && !interrupted && switched.is_none() {
             fresh = previous.session.is_none();
             session = previous.session;
@@ -183,12 +215,21 @@ fn resolved(path: &Path, missing: &str) -> Result<PathBuf, String> {
 /// Creates a policy-checked run that resumes the original card in its own workspace.
 pub fn start(home: &Path, run: &str, card: &str, text: &str, spawn: &super::input::StartRun<'_>) -> Result<String, String> {
     if !is_run_id(run) { return Err("실행 ID가 올바르지 않습니다".into()); }
-    let running = run_is_live(home, run) && !read_events(home, run).iter().any(|event| matches!(event, OEvent::CardEnd { card_id, .. } if card_id == card));
+    let live = run_is_live(home, run);
+    let events = read_events(home, run);
+    let running = live && !events.iter().any(|event| matches!(event, OEvent::CardEnd { card_id, .. } if card_id == card));
     let followup = Input::capture(home, run, card, running)?;
     let source = followup.sources[0].plan.clone();
     let mut next_card = source.cards.into_iter().find(|item| item.id == card).ok_or("해당 작업을 찾지 못했습니다")?;
     if crate::providers::get(next_card.provider).terminal_card() { return Err("터미널 카드는 후속 지시를 받지 않습니다".into()); }
-    if !running { next_card = followup.target(home)?.card; }
+    if running {
+        if let Some((_, target)) = switches(&events, card).next_back() {
+            next_card.provider = target.provider;
+            next_card.model = Some(target.model.clone());
+        }
+    } else {
+        next_card = followup.target(home)?.card;
+    }
     next_card.task = text.to_string();
     next_card.depends_on.clear();
     let plan = Plan { title: "후속 작업".into(), project: source.project, cards: vec![next_card] };
