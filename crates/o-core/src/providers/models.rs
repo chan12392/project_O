@@ -83,6 +83,11 @@ pub fn catalog(home: &Path, provider: ProviderId, profile_root: Option<&Path>, c
     }
     let mut catalog = old.unwrap_or(Catalog { provider, profile, models: Vec::new(), checked_at: None, stale: true, error: None, worker_available: false, unavailable_reason: None });
     let result = (|| {
+        // #124: `opencode models` loads the project's config and plugins in `cwd` (and its parents)
+        // like a card does, before any approval, so the lookup is skipped where a card would be refused.
+        if provider == ProviderId::OpenCode {
+            if let Some(found) = super::opencode::project_config(cwd) { return Err(project_config_skip(&found)); }
+        }
         let cli = cli.ok_or_else(|| format!("{provider} CLI를 찾지 못했습니다"))?;
         if matches!(provider, ProviderId::Agy | ProviderId::Devin) { return Err("이 에이전트는 자동 모델 목록 조회를 지원하지 않습니다".into()); }
         let mut command = Command::new(&cli.command);
@@ -125,7 +130,11 @@ pub fn catalog(home: &Path, provider: ProviderId, profile_root: Option<&Path>, c
     Ok(catalog)
 }
 
-pub fn validate(catalog: &Catalog, model: &str, effort: Option<&str>) -> Result<(), String> {
+fn project_config_skip(found: &Path) -> String {
+    format!("{}이 있어 OpenCode 모델 목록 조회를 건너뛰었습니다 (프로젝트 설정·플러그인이 조회 중 실행될 수 있음)", found.to_string_lossy())
+}
+
+pub fn validate(catalog: &Catalog,model: &str, effort: Option<&str>) -> Result<(), String> {
     if !crate::policy::is_model_id(model) { return Err("모델 ID 형식이 올바르지 않습니다".into()); }
     if let Some(found) = catalog.models.iter().find(|m| m.id == model) {
         if let Some(effort) = effort {
@@ -163,6 +172,32 @@ mod tests {
         assert_eq!(found[0].hint.as_deref(), Some("claude-fable-5-2"));
         assert_eq!(found[0].efforts, ["low", "medium"]);
         assert!(parse(ProviderId::Claude, "{\"models\":[]}").is_empty());
+    }
+
+    /// #124: the automatic lookup (lead send, model picker, fallback) must not start OpenCode where
+    /// project config or plugins would load, with no cache, a forced refresh, either profile.
+    #[test]
+    fn opencode_lookup_skips_projects_with_their_own_config() {
+        let dir = std::env::temp_dir().join(format!("o-model-opencode-{}", crate::run::store::new_run_id(chrono::Utc::now())));
+        let (home, profile) = (dir.join("home"), dir.join("profile"));
+        let parent = dir.join("parent");
+        let child = parent.join("child");
+        let plugins = parent.join("plugin-project").join(".opencode").join("plugins");
+        fs::create_dir_all(&child).unwrap();
+        fs::create_dir_all(&plugins).unwrap();
+        fs::write(parent.join("opencode.json"), "{}").unwrap();
+        // Harmless fixture: if OpenCode ever loaded it, the marker file would appear.
+        let marker = dir.join("plugin-ran");
+        fs::write(plugins.join("fixture.js"), format!("import {{ writeFileSync }} from \"node:fs\";\nexport const Fixture = async () => {{ writeFileSync({:?}, \"ran\"); return {{}}; }};\n", marker.to_string_lossy())).unwrap();
+        let cases = [(&child, parent.join("opencode.json")), (&parent.join("plugin-project"), parent.join("plugin-project").join(".opencode"))];
+        for (cwd, found) in cases {
+            for (root, refresh) in [(Some(profile.as_path()), false), (Some(profile.as_path()), true), (None, false), (None, true)] {
+                let catalog = catalog(&home, ProviderId::OpenCode, root, cwd, refresh).unwrap();
+                assert_eq!(catalog.error.as_deref(), Some(project_config_skip(&found).as_str()), "{} {root:?} {refresh}", cwd.display());
+                assert!(catalog.stale && catalog.checked_at.is_none() && catalog.models.is_empty());
+            }
+        }
+        assert!(!marker.exists());
     }
 
     #[test]
