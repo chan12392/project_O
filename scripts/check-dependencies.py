@@ -248,6 +248,10 @@ def npm_audit(folder, run=subprocess.run, fetch=request_text, lock_only=False, q
                          capture_output=True, text=True, timeout=120,
                          creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     else:
+        # npm prefers npm-shrinkwrap.json, but the dev/prod roles and the base comparison read
+        # package-lock.json, so the two could disagree.
+        if (folder / "npm-shrinkwrap.json").exists():
+            raise ValueError(f"npm-shrinkwrap.json is not accepted in {label}; use package-lock.json")
         audit_args = ["audit", "--json", "--ignore-scripts", "--audit-level=low",
                       "--include=dev", "--include=optional", "--include=peer"]
         if lock_only:

@@ -77,23 +77,25 @@ jobs:
       # The checker runs cargo metadata and npm audit in this tree, and those read project
       # settings from the working folder: .cargo/config(.toml) (rustc, wrappers, source
       # replacement), rust-toolchain(.toml) (a custom toolchain path) and .npmrc (registry,
-      # scripts). The repository has none, so none is accepted anywhere in the tree. The verdict
-      # then reads only the committed manifests and lockfiles plus the runner's own user-level
-      # settings, which the PR cannot write: nothing from the PR runs on this runner.
-      - name: 공급망 판정 전 프로젝트 설정 파일 거부
-        if: ${{ !cancelled() }}
-        run: |
-          found=$(git ls-files | grep -E '(^|/)(\.cargo/|\.npmrc$|rust-toolchain(\.toml)?$)' || true)
-          if [ -n "$found" ]; then
-            echo "::error::공급망 판정은 PR 트리의 Cargo·rustup·npm 프로젝트 설정을 받지 않습니다. 빼거나 ADR로 허용 규칙을 정합니다: $(echo $found)"
-            exit 1
-          fi
+      # scripts). The repository has none, so none is accepted anywhere in the tree: a `.cargo`
+      # entry itself (a directory symlink is one Git entry) or anything under it. npm also prefers
+      # npm-shrinkwrap.json over the package-lock.json the checker compares, so that is refused in
+      # the two audited folders. The refusal runs first in the verdict step and stops it, and a
+      # failed listing stops it too. The verdict then reads only the committed manifests and
+      # lockfiles plus the runner's own user-level settings, which the PR cannot write: nothing
+      # from the PR runs on this runner.
       - name: npm·Rust 공급망 판정 (통합 PR은 신규 경보·무결성 차단, 승격·릴리스는 전체 차단)
         if: ${{ !cancelled() }}
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
         run: |
+          tracked=$(git ls-files)
+          found=$(printf '%s\n' "$tracked" | grep -E '(^|/)(\.cargo(/|$)|\.npmrc$|rust-toolchain(\.toml)?$)|^(app/)?npm-shrinkwrap\.json$' || test $? -eq 1)
+          if [ -n "$found" ]; then
+            echo "::error::공급망 판정은 PR 트리의 Cargo·rustup·npm 프로젝트 설정과 npm-shrinkwrap.json을 받지 않습니다. 빼거나 ADR로 허용 규칙을 정합니다: $(echo $found)"
+            exit 1
+          fi
           base="$RUNNER_TEMP/project-o-base-deps"
           checker="$RUNNER_TEMP/project-o-dependencies.py"
           if ! test -f "$checker"; then

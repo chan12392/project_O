@@ -99,6 +99,14 @@ class DependencyCheck(unittest.TestCase):
             with self.subTest(code=code, report=report), self.assertRaises(ValueError):
                 CHECK.npm_audit(ROOT, lambda *args, **kwargs: CompletedProcess([], code, json.dumps(report), ""))
 
+    def test_npm_shrinkwrap_is_refused_before_audit(self):
+        with tempfile.TemporaryDirectory(prefix="project-o-shrinkwrap-") as directory:
+            folder = Path(directory)
+            (folder / "package-lock.json").write_text('{"packages": {}}', encoding="utf-8")
+            (folder / "npm-shrinkwrap.json").write_text('{"packages": {}}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "npm-shrinkwrap.json"):
+                CHECK.npm_audit(folder, run=lambda *args, **kwargs: self.fail("npm audit must not run"))
+
     def test_dev_only_advisory_without_a_fix_is_reported_but_does_not_fail(self):
         picomatch = {"name": "picomatch", "severity": "high", "isDirect": False,
                      "via": [{"source": 1, "name": "picomatch",

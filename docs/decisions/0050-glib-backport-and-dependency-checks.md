@@ -37,7 +37,7 @@ glib 0.18.5의 `VariantStrIter`가 C out-pointer를 불변 참조로 전달한�
 1. **`audit`: 기준 도구로만 판정하는 job**
    - 기준 브랜치 커밋을 먼저 체크아웃해 검사기를 `$RUNNER_TEMP`에 보존한다. 보존하는 것은 `o` 빌드, 라이선스 검사기, `scripts/check-dependencies.py`, 그리고 잠금 파일 스냅샷(`Cargo.lock`, `tests/glib-variant/Cargo.lock`, `package.json`, `package-lock.json`, `app/package.json`, `app/package-lock.json`, `scripts/prepare-grafly.ps1`)이다.
    - 그다음 PR 커밋을 그대로 체크아웃해 `o scan`, 라이선스, 공급망을 판정한다. 이 러너에서는 PR의 코드를 빌드·설치·실행하지 않는다. 그래서 판정은 커밋된 manifest·잠금 파일 원본을 보며, 테스트 빌드가 `Cargo.lock`을 고친 뒤의 상태가 아니다.
-   - 공급망 판정 전에 PR 트리에 프로젝트 설정 파일이 있으면 판정 없이 실패한다. 대상은 어느 위치든 `.cargo/` 아래 파일, `.npmrc`, `rust-toolchain`, `rust-toolchain.toml`이다. 검사기가 PR 트리에서 돌리는 `cargo metadata`·`npm audit`가 이 파일들을 읽어 rustc·래퍼·소스 교체·툴체인·레지스트리·스크립트를 바꿀 수 있기 때문이다. 환경변수 몇 개를 덮는 방식으로는 Cargo의 자식 프로세스와 외부 도구까지 막지 못한다. 저장소에는 이런 파일이 없으므로, 판정은 커밋된 manifest·잠금 파일과 러너 자신의 사용자 설정만 읽는다. 러너 설정은 PR이 쓸 수 없다. 이런 설정이 필요해지면 ADR로 허용 규칙을 정한다.
+   - 공급망 판정 단계는 맨 앞에서 PR 트리의 프로젝트 설정 파일을 찾고, 있으면 그 단계에서 바로 중단한다. 파일 목록 조회가 실패해도 중단한다. 대상은 어느 위치든 `.cargo` 항목 자체(디렉터리 심볼릭 링크 포함)와 그 아래 파일, `.npmrc`, `rust-toolchain`, `rust-toolchain.toml`이다. 루트와 `app`의 `npm-shrinkwrap.json`도 거부한다. npm은 이 파일을 우선하지만 역할·동일성 판정은 `package-lock.json`을 읽기 때문이다. 검사기도 같은 이유로 이 파일을 거부한다. 검사기가 PR 트리에서 돌리는 `cargo metadata`·`npm audit`가 이 파일들을 읽어 rustc·래퍼·소스 교체·툴체인·레지스트리·스크립트를 바꿀 수 있기 때문이다. 환경변수 몇 개를 덮는 방식으로는 Cargo의 자식 프로세스와 외부 도구까지 막지 못한다. 저장소에는 이런 파일이 없으므로, 판정은 커밋된 manifest·잠금 파일과 러너 자신의 사용자 설정만 읽는다. 러너 설정은 PR이 쓸 수 없다. 이런 설정이 필요해지면 ADR로 허용 규칙을 정한다.
 2. **`linux`: PR 자신의 테스트 job**
    - 별도 러너에서 Linux glib 회귀, Rust 테스트·clippy(`--locked`), 화면 테스트·타입 검사, 공급망 검사기 단위 테스트(`npm run test:dependencies`)를 돌린다.
    - `audit`와 병렬이라, 공급망 경보가 테스트 실행을 건너뛰게 하지 않는다. `windows`의 `cargo test`·`clippy`에도 `--locked`를 붙인다.
