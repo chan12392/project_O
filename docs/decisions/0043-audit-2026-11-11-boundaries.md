@@ -91,3 +91,8 @@
 
 - 실제 Codex 샌드박스에서의 우편함 왕복, 실제 앱 창에서의 이동 제한과 총괄·터미널 작업 개체.
 - 워크플로(증명 생성, `pull_request_target`, `release` 환경): GitHub Actions가 돌지 않아 실행해 보지 못했다. 증명이 붙은 릴리스가 아직 없어 `gh attestation verify`의 성공 경로도 실제로 보지 못했다.
+
+## 개정 1 (2026-11-26): `pull_request_target` 기본 브랜치 평가와 공개 저장소 정책 반영 메모
+
+- GitHub Actions 보안 변경으로 `pull_request_target`은 PR의 base 브랜치(`test_2`)가 아니라 **저장소의 기본 브랜치(`main`)**에 있는 워크플로 파일을 평가·실행한다. `main`의 `branch-flow.yml`이 아직 `on: pull_request:` 상태인 동안 `test_2` 계열 브랜치에서 연 PR은 `pull_request`·`pull_request_target` 어느 쪽에도 걸리지 않아 `check`가 미실행된다. `branch-flow.yml` 변경은 `main`까지 반영돼야 동작한다.
+- 공개 저장소(`visibility: public`)에서는 2026-12-02부터 GitHub이 `pull_request_target`을 기본 차단한다. `branch-flow.yml`을 계속 `pull_request_target`으로 유지하려면 대표가 저장소 `Settings → Actions → Policies`에서 `.github/workflows/branch-flow.yml`에 대한 Actions event policy로 `pull_request_target`을 명시 허용해야 한다.

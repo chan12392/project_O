@@ -23,3 +23,17 @@ glib 0.18.5의 `VariantStrIter`가 C out-pointer를 불변 참조로 전달한�
 출처 보관에 약 1.72 MB와 121개 파일이 필요하다. 새 경보는 기존 버전으로 계속 감시하므로 백포트 이후 추가 보안 수정은 직접 검토해야 한다. 호환 공식 경로로 옮길 때 패치·검사기·fixture를 함께 제거한다. 잠금 버전 기반 Dependabot 경보는 자동으로 닫히지 않을 수 있다.
 
 현재 Windows 작업 환경에는 Linux 실행 수단이 없어 Linux 바이너리 실행 결과를 주장하지 않는다. 작성한 CI를 원격 실행하지 않았으며 실행 검증·정기 일정 활성화는 통합 후 남는다. 검증 결과는 [작업 보고서](../reports/2026-11-12-dependency-security.md)에 기록한다.
+
+## 개정 1 (2026-11-26): 공급망 검사와 Linux 테스트 분리, 기준·PR 경보 구분
+
+### 배경
+
+2026-11-26 기준 브랜치(`test_2`)에 이미 잠겨 있던 크레이트에 새 RustSec 경보(`cookie` `RUSTSEC-2026-0594`, `url` `RUSTSEC-2026-0592`)가 등재되자, `guard.yml`의 `policy` job에서 `npm·Rust 공급망 검사` 단계가 먼저 실패해 뒤따르는 Linux glib 회귀·Rust 테스트·clippy·화면 테스트가 모두 건너뛰어졌다. 의존성과 무관한 PR 여러 개가 Linux 검증 결과조차 얻지 못한 채 동시에 막혔다.
+
+### 결정
+
+1. **별도 병렬 job `dependencies` 추가**: `guard.yml`에 `dependencies` job을 분리한다. PR에서는 기준 브랜치의 검사기와 잠금 파일 스냅샷(`Cargo.lock`, `tests/glib-variant/Cargo.lock`, `package.json`, `package-lock.json`, `app/package.json`, `app/package-lock.json`, `scripts/prepare-grafly.ps1`)을 보존한 뒤 `--base` 비교를 수행해 기준 브랜치 기존 경보(`PRE-EXISTING ON BASE`)와 PR 신규 경보(`NEW IN PR`)를 구분해 출력하되, **취약점이 하나라도 있으면 항상 실패**한다. `release.yml`은 `guard.yml` 전체를 `needs: checks`로 부르므로 경보가 남은 상태의 릴리스를 계속 막는다.
+2. **`policy` job 순서 조정 및 통합/승격 구분**: 규칙 집합의 필수 검사 이름(`policy`, `windows`)은 바꾸지 않는다. `policy`에서는 `o scan`·라이선스·Linux glib 회귀·Rust 테스트·clippy·화면 테스트를 모두 실행한 뒤 마지막 단계(`if: !cancelled() && steps.setup_node.outcome == 'success'`)에서 공급망 검사를 실행한다.
+   - `test_2`·개인 브랜치 대상 통합 PR에서는 `--base <스냅샷> --allow-base-advisories`로 실행해 **PR이 새로 들여온 경보와 모든 무결성·네트워크·구조 오류(glib 해시·패치 변조, `cargo metadata` 실패, OSV/npm 오류 등)는 계속 차단**하고, 기준 브랜치에 이미 있던 경보는 `PRE-EXISTING ON BASE` 경고(`::warning::`)로 표시한다(병렬 `dependencies` job은 여전히 빨간색으로 남아 경보를 무시할 수 없다).
+   - `test_1`·`test_1_hotfix`·`main`·`main_hotfix` 대상 승격 PR과 `workflow_call`(릴리스)·`workflow_dispatch`에서는 `--allow-base-advisories` 없이 엄격 모드로 실행해 기준 브랜치 경보가 상위 브랜치나 릴리스로 넘어가지 못하게 막는다.
+3. **비교 기준의 보수성**: Rust 경보는 잠금 파일별 `(lockfile, name, version)` 집합으로, npm 경보는 잠금 파일 바이트 동일성 또는 `(name, via 경보 키, node별 버전)`으로 비교한다. 기준에 없는 잠금 파일이나 변경된 버전의 취약점은 `NEW IN PR`로 취급한다. `--allow-base-advisories`는 `--base` 없이 단독으로 쓸 수 없다.

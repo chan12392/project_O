@@ -21,6 +21,52 @@ permissions:
   contents: read
 
 jobs:
+  # Full supply-chain audit in its own parallel job so an advisory on the base branch never skips
+  # Linux tests/clippy/UI checks, while still turning red on every PR and blocking release.yml
+  # whenever any vulnerability exists (ADR-0050 rev 1).
+  dependencies:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+      - name: 기준 브랜치의 공급망 검사기·잠금 파일 보존
+        run: |
+          if test -f scripts/check-dependencies.py; then
+            cp scripts/check-dependencies.py "$RUNNER_TEMP/project-o-dependencies.py"
+          fi
+          mkdir -p "$RUNNER_TEMP/project-o-base-deps/app" "$RUNNER_TEMP/project-o-base-deps/scripts" "$RUNNER_TEMP/project-o-base-deps/tests/glib-variant"
+          for file in Cargo.lock tests/glib-variant/Cargo.lock package.json package-lock.json app/package.json app/package-lock.json scripts/prepare-grafly.ps1; do
+            if test -f "$file"; then
+              cp "$file" "$RUNNER_TEMP/project-o-base-deps/$file"
+            fi
+          done
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: npm·Rust 공급망 전체 검사 (기준·PR 경보 구분, 경보 시 실패)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          checker="$RUNNER_TEMP/project-o-dependencies.py"
+          if ! test -f "$checker"; then checker=scripts/check-dependencies.py; fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            python "$checker" "$GITHUB_WORKSPACE" --base "$RUNNER_TEMP/project-o-base-deps"
+          else
+            python "$checker" "$GITHUB_WORKSPACE"
+          fi
+          npm run test:dependencies
+
   policy:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
@@ -46,6 +92,12 @@ jobs:
           if test -f scripts/check-dependencies.py; then
             cp scripts/check-dependencies.py "$RUNNER_TEMP/project-o-dependencies.py"
           fi
+          mkdir -p "$RUNNER_TEMP/project-o-base-deps/app" "$RUNNER_TEMP/project-o-base-deps/scripts" "$RUNNER_TEMP/project-o-base-deps/tests/glib-variant"
+          for file in Cargo.lock tests/glib-variant/Cargo.lock package.json package-lock.json app/package.json app/package-lock.json scripts/prepare-grafly.ps1; do
+            if test -f "$file"; then
+              cp "$file" "$RUNNER_TEMP/project-o-base-deps/$file"
+            fi
+          done
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -53,6 +105,7 @@ jobs:
       - name: 프로바이더 정책 검사 (o scan)
         run: '"$RUNNER_TEMP/project-o-policy/debug/o" scan --all'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        id: setup_node
         with:
           node-version: 24
       - name: 라이선스 검사
@@ -60,12 +113,6 @@ jobs:
           cp app/package-lock.json "$RUNNER_TEMP/project-o-license/app/"
           cp THIRD_PARTY_LICENSES.txt "$RUNNER_TEMP/project-o-license/"
           node "$RUNNER_TEMP/project-o-license/scripts/check-licenses.mjs"
-      - name: npm·Rust 공급망 검사
-        run: |
-          checker="$RUNNER_TEMP/project-o-dependencies.py"
-          if ! test -f "$checker"; then checker=scripts/check-dependencies.py; fi
-          python "$checker" "$GITHUB_WORKSPACE"
-          npm run test:dependencies
       - name: Linux glib 포인터 회귀 검사 (일반·최적화)
         run: |
           sudo apt-get update
@@ -86,6 +133,27 @@ jobs:
           npm test
           npm run check
           npx tsc --noEmit -p app
+      - name: npm·Rust 공급망 검사 (통합 PR은 신규 경보·무결성 차단, 승격·릴리스는 전체 차단)
+        if: ${{ !cancelled() && steps.setup_node.outcome == 'success' }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          checker="$RUNNER_TEMP/project-o-dependencies.py"
+          if ! test -f "$checker"; then checker=scripts/check-dependencies.py; fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            case "$BASE_REF" in
+              test_1 | test_1_hotfix | main | main_hotfix)
+                python "$checker" "$GITHUB_WORKSPACE" --base "$RUNNER_TEMP/project-o-base-deps"
+                ;;
+              *)
+                python "$checker" "$GITHUB_WORKSPACE" --base "$RUNNER_TEMP/project-o-base-deps" --allow-base-advisories
+                ;;
+            esac
+          else
+            python "$checker" "$GITHUB_WORKSPACE"
+          fi
+          npm run test:dependencies
 
   # The Windows build: the Tauri shell (project-o) and the Windows-only code (job objects,
   # process containment, the fake-provider runner tests) compile and run only here.

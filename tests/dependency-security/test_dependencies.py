@@ -180,6 +180,173 @@ class DependencyCheck(unittest.TestCase):
                 files.__getitem__,
             )
 
+    def test_base_comparison_distinguishes_preexisting_and_new_rust_advisories(self):
+        with tempfile.TemporaryDirectory(prefix="project-o-base-rust-") as directory:
+            base = Path(directory)
+            (base / "tests/glib-variant").mkdir(parents=True)
+            shutil.copy(ROOT / "Cargo.lock", base / "Cargo.lock")
+            shutil.copy(ROOT / "tests/glib-variant/Cargo.lock", base / "tests/glib-variant/Cargo.lock")
+
+            head_locks = CHECK.locked_packages_by_lock(ROOT)
+            root_only = sorted(head_locks["Cargo.lock"] - head_locks["tests/glib-variant/Cargo.lock"])[0]
+            finding_base = (*root_only, "GHSA-test-base")
+            finding_new = ("brand-new-crate", "0.1.0", "GHSA-test-new")
+
+            # Strict mode with --base labels pre-existing advisories and still fails.
+            out_strict = StringIO()
+            with redirect_stdout(out_strict), redirect_stderr(out_strict), \
+                    patch.object(CHECK, "npm_audit", return_value=[]), \
+                    patch.object(CHECK, "verify_resolution"), \
+                    patch.object(CHECK, "query_osv", return_value=[finding_base]):
+                self.assertEqual(CHECK.main(ROOT, base=base, allow_base_advisories=False), 1)
+            self.assertIn(f"PRE-EXISTING ON BASE: {root_only[0]}@{root_only[1]}: GHSA-test-base", out_strict.getvalue())
+            self.assertIn(f"FAIL: PRE-EXISTING ON BASE: {root_only[0]}@{root_only[1]}: GHSA-test-base", out_strict.getvalue())
+
+            # Integration mode (--allow-base-advisories) passes when only base advisories exist.
+            out_allow = StringIO()
+            with redirect_stdout(out_allow), redirect_stderr(out_allow), \
+                    patch.object(CHECK, "npm_audit", return_value=[]), \
+                    patch.object(CHECK, "verify_resolution"), \
+                    patch.object(CHECK, "query_osv", return_value=[finding_base]):
+                self.assertEqual(CHECK.main(ROOT, base=base, allow_base_advisories=True), 0)
+            self.assertIn("WARN: 1 pre-existing base advisory(ies) present", out_allow.getvalue())
+
+            # Integration mode still fails when PR introduces a new advisory.
+            extended = {k: set(v) for k, v in head_locks.items()}
+            extended["Cargo.lock"].add(("brand-new-crate", "0.1.0"))
+            out_new = StringIO()
+            with redirect_stdout(out_new), redirect_stderr(out_new), \
+                    patch.object(CHECK, "npm_audit", return_value=[]), \
+                    patch.object(CHECK, "verify_resolution"), \
+                    patch.object(CHECK, "locked_packages_by_lock", return_value=extended), \
+                    patch.object(CHECK, "query_osv", return_value=[finding_base, finding_new]):
+                self.assertEqual(CHECK.main(ROOT, base=base, allow_base_advisories=True), 1)
+            self.assertIn("NEW IN PR: brand-new-crate@0.1.0: GHSA-test-new", out_new.getvalue())
+            self.assertIn("FAIL: brand-new-crate@0.1.0: GHSA-test-new", out_new.getvalue())
+
+            # Moving a vulnerable crate from tests/glib-variant/Cargo.lock into root Cargo.lock is NEW IN PR.
+            fixture_only = sorted(head_locks["tests/glib-variant/Cargo.lock"] - head_locks["Cargo.lock"])
+            if fixture_only:
+                moved_pkg = fixture_only[0]
+                moved_locks = {k: set(v) for k, v in head_locks.items()}
+                moved_locks["Cargo.lock"].add(moved_pkg)
+                out_moved = StringIO()
+                with redirect_stdout(out_moved), redirect_stderr(out_moved), \
+                        patch.object(CHECK, "npm_audit", return_value=[]), \
+                        patch.object(CHECK, "verify_resolution"), \
+                        patch.object(CHECK, "locked_packages_by_lock", return_value=moved_locks), \
+                        patch.object(CHECK, "query_osv", return_value=[(*moved_pkg, "GHSA-test-moved")]):
+                    self.assertEqual(CHECK.main(ROOT, base=base, allow_base_advisories=True), 1)
+                self.assertIn(f"NEW IN PR: {moved_pkg[0]}@{moved_pkg[1]}: GHSA-test-moved", out_moved.getvalue())
+
+            # Integrity / transport errors are never exempted even with --allow-base-advisories.
+            out_err = StringIO()
+            with redirect_stdout(out_err), redirect_stderr(out_err), \
+                    patch.object(CHECK, "npm_audit", return_value=[]), \
+                    patch.object(CHECK, "verify_glib", side_effect=ValueError("glib source differs")):
+                self.assertEqual(CHECK.main(ROOT, base=base, allow_base_advisories=True), 1)
+            self.assertIn("FAIL: glib source differs", out_err.getvalue())
+
+    def test_base_comparison_distinguishes_preexisting_and_new_npm_advisories(self):
+        with tempfile.TemporaryDirectory(prefix="project-o-base-npm-") as directory:
+            tmp = Path(directory)
+            base_dir = tmp / "base"
+            head_dir = tmp / "head"
+            base_dir.mkdir()
+            head_dir.mkdir()
+
+            lock_v1 = json.dumps({"packages": {"node_modules/a": {"version": "1.0.0"}, "node_modules/b": {"version": "1.0.0"}}})
+            lock_v2 = json.dumps({"packages": {"node_modules/a": {"version": "1.0.0"}, "node_modules/b": {"version": "2.0.0"}}})
+            (base_dir / "package-lock.json").write_text(lock_v1, encoding="utf-8")
+            (head_dir / "package-lock.json").write_text(lock_v1, encoding="utf-8")
+
+            vuln_a = {
+                "name": "a", "severity": "high",
+                "via": [{"source": 1, "url": "https://github.com/advisories/GHSA-aaaa"}],
+                "nodes": ["node_modules/a"], "fixAvailable": True,
+            }
+            vuln_b = {
+                "name": "b", "severity": "moderate",
+                "via": [{"source": 2, "url": "https://github.com/advisories/GHSA-bbbb"}],
+                "nodes": ["node_modules/b"], "fixAvailable": True,
+            }
+            blocking_a = [{
+                "key": CHECK.npm_finding_key("a", vuln_a, json.loads(lock_v1)["packages"]),
+                "label": "a (high)", "name": "a", "severity": "high",
+                "advisories": ["https://github.com/advisories/GHSA-aaaa"],
+            }]
+
+            # Identical lockfile fast-path: no extra npm audit invocation needed.
+            base_items, new_items = CHECK.classify_npm_blocking(
+                head_dir, base_dir, blocking_a,
+                run=lambda *args, **kwargs: self.fail("should not invoke npm audit when lockfiles are identical"),
+            )
+            self.assertEqual(len(base_items), 1)
+            self.assertEqual(new_items, [])
+
+            # Modified lockfile: runs npm audit --package-lock-only on base and splits pre-existing vs new.
+            (head_dir / "package-lock.json").write_text(lock_v2, encoding="utf-8")
+            blocking_ab = blocking_a + [{
+                "key": CHECK.npm_finding_key("b", vuln_b, json.loads(lock_v2)["packages"]),
+                "label": "b (moderate)", "name": "b", "severity": "moderate",
+                "advisories": ["https://github.com/advisories/GHSA-bbbb"],
+            }]
+            base_report = {"vulnerabilities": {"a": vuln_a}, "metadata": {"vulnerabilities": {"total": 1}}}
+            calls = []
+
+            def run_base(cmd, **kwargs):
+                calls.append(cmd)
+                return CompletedProcess(cmd, 1, json.dumps(base_report), "")
+
+            base_items, new_items = CHECK.classify_npm_blocking(head_dir, base_dir, blocking_ab, run=run_base)
+            self.assertIn("--package-lock-only", calls[0])
+            self.assertEqual([i["name"] for i in base_items], ["a"])
+            self.assertEqual([i["name"] for i in new_items], ["b"])
+
+    def test_base_comparison_for_bundled_grafly_and_invalid_flag_combination(self):
+        with tempfile.TemporaryDirectory(prefix="project-o-base-grafly-") as directory:
+            tmp = Path(directory)
+            base_script = tmp / "base-prepare.ps1"
+            head_script = tmp / "head-prepare.ps1"
+            sha1 = "a" * 40
+            sha2 = "b" * 40
+            base_script.write_text(f"$revision = '{sha1}'\n", encoding="utf-8")
+            head_script.write_text(f"$revision = '{sha1}'\n", encoding="utf-8")
+            sample = [{"key": ("pkg", ("GHSA-1",), (("node_modules/pkg", "1.0.0"),)), "label": "pkg (high)", "name": "pkg", "severity": "high", "advisories": []}]
+
+            # Same revision -> pre-existing without refetching.
+            base_items, new_items = CHECK.classify_npm_blocking(
+                head_script, base_script, sample,
+                run=lambda *args, **kwargs: self.fail("should not re-run npm audit for identical grafly revision"),
+            )
+            self.assertEqual(len(base_items), 1)
+            self.assertEqual(new_items, [])
+
+            # Missing base script -> treated as NEW IN PR.
+            base_items, new_items = CHECK.classify_npm_blocking(head_script, tmp / "missing.ps1", sample)
+            self.assertEqual(base_items, [])
+            self.assertEqual(len(new_items), 1)
+
+            # Changed revision where base had no vulnerabilities -> NEW IN PR.
+            head_script.write_text(f"$revision = '{sha2}'\n", encoding="utf-8")
+            files = {
+                f"https://raw.githubusercontent.com/chan12392/grafly/{sha1}/package.json": json.dumps({"name": "grafly"}),
+                f"https://raw.githubusercontent.com/chan12392/grafly/{sha1}/package-lock.json": json.dumps({"packages": {}}),
+            }
+            base_items, new_items = CHECK.classify_npm_blocking(
+                head_script, base_script, sample,
+                run=lambda cmd, **kwargs: CompletedProcess(cmd, 0, json.dumps({"metadata": {"vulnerabilities": {"total": 0}}}), ""),
+                fetch=files.__getitem__,
+            )
+            self.assertEqual(base_items, [])
+            self.assertEqual(len(new_items), 1)
+
+        # --allow-base-advisories without --base is always rejected.
+        out = StringIO()
+        with redirect_stderr(out):
+            self.assertEqual(CHECK.main(ROOT, base=None, allow_base_advisories=True), 1)
+        self.assertIn("--allow-base-advisories requires --base", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
