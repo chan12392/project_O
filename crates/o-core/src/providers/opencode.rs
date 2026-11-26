@@ -24,7 +24,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use super::stream::{error_text, is_limit_text, num, short, tool_summary};
-use super::{list_command, strings, LaunchSpec, ModelChoice, Official, Provider, ReadLine, TeamChannel, TEAM_COMMAND};
+use super::{strings, LaunchSpec, ModelChoice, Official, Provider, ReadLine, TeamChannel, TEAM_COMMAND};
 use crate::agents::clean::{has_content, is_blank, read_json, LoginState};
 use crate::agents::clean;
 use crate::agents::catalog::connection;
@@ -139,10 +139,8 @@ impl Provider for OpenCode {
         false
     }
 
-    /// `opencode models --standalone`: one `provider/model` per line.
-    fn card_models(&self) -> Option<Result<Vec<ModelChoice>, String>> {
-        Some(list_command("opencode", connection("opencode").models, &[]).map(|out| parse_models(&out)))
-    }
+    // No `card_models`: `opencode models` loads project config and plugins in the folder it starts
+    // in (#124), so the list comes only from `models::catalog`, which checks that folder first.
 
     // https://opencode.ai/v2/docs/ (v2 is the npm package @opencode/cli; v1's opencode-ai is another package)
     fn official(&self) -> Official {
