@@ -25,9 +25,11 @@ $tempRoot = [IO.Path]::GetFullPath($env:TEMP)
 $installDir = Join-Path $tempRoot "project_O-installer-$id\Installed app"
 Assert-That ([IO.Path]::GetFullPath($fixture).StartsWith([IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'project_O-uninstall-tests')) + '\')) 'Fixture containment'
 Assert-That ([IO.Path]::GetFullPath($installDir).StartsWith($tempRoot.TrimEnd('\') + '\project_O-installer-')) 'Install containment'
-$data = @('project_O', 'project_O-agents', 'project_O-lead', 'local.project-o.desktop') | ForEach-Object { Join-Path $fixture "Local\$_" }
+# Same folders as LOCAL_NAMES in app/src-tauri/src/uninstall.rs.
+$localNames = @('project_O', 'project_O-agents', 'project_O-lead', 'project_O-term', 'local.project-o.desktop')
+$data = $localNames | ForEach-Object { Join-Path $fixture "Local\$_" }
 $data += Join-Path $fixture 'Roaming\local.project-o.desktop'
-$realData = @('project_O', 'project_O-agents', 'project_O-lead', 'local.project-o.desktop') | ForEach-Object { Join-Path $env:LOCALAPPDATA $_ }
+$realData = $localNames | ForEach-Object { Join-Path $env:LOCALAPPDATA $_ }
 $realData += Join-Path $env:APPDATA 'local.project-o.desktop'
 $existingRealData = @($realData | Where-Object { Test-Path -LiteralPath $_ })
 foreach ($path in $data) {
@@ -104,7 +106,7 @@ try { Start-Sleep -Seconds 120 } finally { $handle.Dispose() }
     Assert-Uninstalled
     foreach ($path in $data) { Assert-That (-not (Test-Path -LiteralPath $path)) 'Purge left a fixture folder' }
     foreach ($path in $preserved) { Assert-That ([IO.File]::ReadAllText((Join-Path $path 'keep.txt')) -eq 'keep') 'Purge touched an unrelated folder or followed a junction' }
-    Write-Output 'PASS purge: only four fixed fixture folders removed; normal CLI/project/repo sentinels and junction target preserved'
+    Write-Output 'PASS purge: only the fixed fixture data folders removed; normal CLI/project/repo sentinels and junction target preserved'
 
     Install-Fixture
     $beforePlans = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'project_O-purge-plan-*' | Select-Object -ExpandProperty FullName)
@@ -115,7 +117,7 @@ try { Start-Sleep -Seconds 120 } finally { $handle.Dispose() }
     Assert-That ($plans.Count -eq 1) 'Expected exactly one dry-run plan'
     $plan = Get-Content -LiteralPath (Join-Path $plans[0].FullName 'plan.json') -Raw | ConvertFrom-Json
     Assert-That ($plan.dryRun -eq $true) 'Dry-run marker'
-    Assert-That ((Compare-Object @($plan.folders | Sort-Object) @($realData | Sort-Object)).Count -eq 0) 'Dry-run paths differ from the four known folders'
+    Assert-That ((Compare-Object @($plan.folders | Sort-Object) @($realData | Sort-Object)).Count -eq 0) 'Dry-run paths differ from the known data folders'
     $evidence = [ordered]@{ setup = $setupPath; install = $installDir; fixture = $fixture; keepExit = $keep.ExitCode; purgeExit = $purge.ExitCode; dryRunExit = $dry.ExitCode; dataPlan = $plan; checks = @('installed files', 'quoted registry path', 'keep data', 'purge fake data', 'shortcut cleanup', 'uninstall registry cleanup', 'locked sidecar released', 'linked root refused', 'junction target retained', 'normal CLI and repositories retained', 'real data untouched') }
     $report = Join-Path $fixture 'evidence.json'
     $evidence | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $report -Encoding utf8
