@@ -224,21 +224,6 @@ class DependencyCheck(unittest.TestCase):
             self.assertIn("NEW IN PR: brand-new-crate@0.1.0: GHSA-test-new", out_new.getvalue())
             self.assertIn("FAIL: brand-new-crate@0.1.0: GHSA-test-new", out_new.getvalue())
 
-            # Moving a vulnerable crate from tests/glib-variant/Cargo.lock into root Cargo.lock is NEW IN PR.
-            fixture_only = sorted(head_locks["tests/glib-variant/Cargo.lock"] - head_locks["Cargo.lock"])
-            if fixture_only:
-                moved_pkg = fixture_only[0]
-                moved_locks = {k: set(v) for k, v in head_locks.items()}
-                moved_locks["Cargo.lock"].add(moved_pkg)
-                out_moved = StringIO()
-                with redirect_stdout(out_moved), redirect_stderr(out_moved), \
-                        patch.object(CHECK, "npm_audit", return_value=[]), \
-                        patch.object(CHECK, "verify_resolution"), \
-                        patch.object(CHECK, "locked_packages_by_lock", return_value=moved_locks), \
-                        patch.object(CHECK, "query_osv", return_value=[(*moved_pkg, "GHSA-test-moved")]):
-                    self.assertEqual(CHECK.main(ROOT, base=base, allow_base_advisories=True), 1)
-                self.assertIn(f"NEW IN PR: {moved_pkg[0]}@{moved_pkg[1]}: GHSA-test-moved", out_moved.getvalue())
-
             # Integrity / transport errors are never exempted even with --allow-base-advisories.
             out_err = StringIO()
             with redirect_stdout(out_err), redirect_stderr(out_err), \
@@ -246,6 +231,83 @@ class DependencyCheck(unittest.TestCase):
                     patch.object(CHECK, "verify_glib", side_effect=ValueError("glib source differs")):
                 self.assertEqual(CHECK.main(ROOT, base=base, allow_base_advisories=True), 1)
             self.assertIn("FAIL: glib source differs", out_err.getvalue())
+
+    def test_base_comparison_treats_a_crate_moved_between_lockfiles_as_new(self):
+        # Fixed synthetic locks: the real ones have no fixture-only crate, which once made this
+        # assertion skip silently.
+        def lock(*packages):
+            return "version = 4\n" + "".join(
+                f'\n[[package]]\nname = "{name}"\nversion = "{version}"\nsource = "{CHECK.REGISTRY}"\n'
+                for name, version in packages)
+
+        shared, moved = ("shared-crate", "1.0.0"), ("fixture-crate", "2.0.0")
+        with tempfile.TemporaryDirectory(prefix="project-o-base-moved-") as directory:
+            base = Path(directory)
+            (base / "tests/glib-variant").mkdir(parents=True)
+            (base / "Cargo.lock").write_text(lock(shared), encoding="utf-8")
+            (base / "tests/glib-variant/Cargo.lock").write_text(lock(shared, moved), encoding="utf-8")
+            head = {"Cargo.lock": {shared, moved}, "tests/glib-variant/Cargo.lock": {shared, moved}}
+            self.assertEqual(CHECK.base_locked_packages_by_lock(base),
+                             {"Cargo.lock": {shared}, "tests/glib-variant/Cargo.lock": {shared, moved}})
+
+            out = StringIO()
+            with redirect_stdout(out), redirect_stderr(out), \
+                    patch.object(CHECK, "npm_audit", return_value=[]), \
+                    patch.object(CHECK, "verify_glib"), \
+                    patch.object(CHECK, "verify_resolution"), \
+                    patch.object(CHECK, "locked_packages_by_lock", return_value=head), \
+                    patch.object(CHECK, "query_osv", return_value=[(*shared, "GHSA-shared"), (*moved, "GHSA-moved")]):
+                self.assertEqual(CHECK.main(ROOT, base=base, allow_base_advisories=True), 1)
+            self.assertIn("MODE: base comparison, pre-existing advisories warn", out.getvalue())
+            self.assertIn("PRE-EXISTING ON BASE: shared-crate@1.0.0: GHSA-shared", out.getvalue())
+            self.assertIn("NEW IN PR: fixture-crate@2.0.0: GHSA-moved", out.getvalue())
+            self.assertNotIn("NEW IN PR: shared-crate", out.getvalue())
+
+    def test_npm_base_comparison_works_per_advisory_and_installed_copy(self):
+        lock = {"node_modules/x": {"version": "1.0.0"}, "node_modules/y/node_modules/x": {"version": "1.0.0"},
+                "node_modules/z": {"version": "3.0.0"}}
+        ghsa_a = {"source": 1, "url": "https://github.com/advisories/GHSA-aaaa"}
+        ghsa_b = {"source": 2, "url": "https://github.com/advisories/GHSA-bbbb"}
+        ghsa_c = {"source": 3, "url": "https://github.com/advisories/GHSA-cccc"}
+
+        def entry(name, via, nodes):
+            item = {"name": name, "severity": "high", "via": via, "nodes": nodes, "fixAvailable": True}
+            return {"units": CHECK.npm_finding_units(name, item, lock), "label": f"{name} (high)", "name": name,
+                    "severity": "high", "advisories": [v["url"] for v in via]}
+
+        base_report = {"metadata": {"vulnerabilities": {"total": 2}}, "vulnerabilities": {
+            "x": {"name": "x", "severity": "high", "via": [ghsa_a, ghsa_b], "fixAvailable": True,
+                  "nodes": ["node_modules/x", "node_modules/y/node_modules/x"]},
+            # A dev-only advisory with no fix: the base only warned about it, and it still counts.
+            "z": {"name": "z", "severity": "low", "via": [ghsa_c], "fixAvailable": False, "nodes": ["node_modules/z"]},
+        }}
+        with tempfile.TemporaryDirectory(prefix="project-o-base-npm-units-") as directory:
+            base_dir, head_dir = Path(directory) / "base", Path(directory) / "head"
+            base_dir.mkdir()
+            head_dir.mkdir()
+            base_lock = {"packages": {**lock, "node_modules/z": {"version": "3.0.0", "dev": True}}}
+            (base_dir / "package-lock.json").write_text(json.dumps(base_lock), encoding="utf-8")
+            (head_dir / "package-lock.json").write_text(json.dumps({"packages": lock}), encoding="utf-8")
+            run = lambda cmd, **kwargs: CompletedProcess(cmd, 1, json.dumps(base_report), "")
+
+            blocking = [
+                entry("x", [ghsa_a], ["node_modules/x"]),            # B fixed, one copy gone: still base
+                entry("z", [ghsa_c], ["node_modules/z"]),            # base warned only: still base
+                entry("x", [ghsa_a, ghsa_c], ["node_modules/x"]),    # a new advisory on x: new
+            ]
+            base_items, new_items = CHECK.classify_npm_blocking(head_dir, base_dir, blocking, run=run)
+            self.assertEqual([i["units"] for i in base_items], [blocking[0]["units"], blocking[1]["units"]])
+            self.assertEqual(new_items, [blocking[2]])
+
+            # The same advisory on a different locked version is new.
+            (head_dir / "package-lock.json").write_text(
+                json.dumps({"packages": {**lock, "node_modules/x": {"version": "1.0.1"}}}), encoding="utf-8")
+            bumped = {"name": "x", "severity": "high", "via": [ghsa_a], "nodes": ["node_modules/x"], "fixAvailable": True}
+            bumped_entry = {"units": CHECK.npm_finding_units("x", bumped, {"node_modules/x": {"version": "1.0.1"}}),
+                            "label": "x (high)", "name": "x", "severity": "high", "advisories": []}
+            base_items, new_items = CHECK.classify_npm_blocking(head_dir, base_dir, [bumped_entry], run=run)
+            self.assertEqual(base_items, [])
+            self.assertEqual(new_items, [bumped_entry])
 
     def test_base_comparison_distinguishes_preexisting_and_new_npm_advisories(self):
         with tempfile.TemporaryDirectory(prefix="project-o-base-npm-") as directory:
@@ -271,7 +333,7 @@ class DependencyCheck(unittest.TestCase):
                 "nodes": ["node_modules/b"], "fixAvailable": True,
             }
             blocking_a = [{
-                "key": CHECK.npm_finding_key("a", vuln_a, json.loads(lock_v1)["packages"]),
+                "units": CHECK.npm_finding_units("a", vuln_a, json.loads(lock_v1)["packages"]),
                 "label": "a (high)", "name": "a", "severity": "high",
                 "advisories": ["https://github.com/advisories/GHSA-aaaa"],
             }]
@@ -287,7 +349,7 @@ class DependencyCheck(unittest.TestCase):
             # Modified lockfile: runs npm audit --package-lock-only on base and splits pre-existing vs new.
             (head_dir / "package-lock.json").write_text(lock_v2, encoding="utf-8")
             blocking_ab = blocking_a + [{
-                "key": CHECK.npm_finding_key("b", vuln_b, json.loads(lock_v2)["packages"]),
+                "units": CHECK.npm_finding_units("b", vuln_b, json.loads(lock_v2)["packages"]),
                 "label": "b (moderate)", "name": "b", "severity": "moderate",
                 "advisories": ["https://github.com/advisories/GHSA-bbbb"],
             }]
@@ -312,7 +374,7 @@ class DependencyCheck(unittest.TestCase):
             sha2 = "b" * 40
             base_script.write_text(f"$revision = '{sha1}'\n", encoding="utf-8")
             head_script.write_text(f"$revision = '{sha1}'\n", encoding="utf-8")
-            sample = [{"key": ("pkg", ("GHSA-1",), (("node_modules/pkg", "1.0.0"),)), "label": "pkg (high)", "name": "pkg", "severity": "high", "advisories": []}]
+            sample = [{"units": frozenset({("pkg", "GHSA-1", "node_modules/pkg", "1.0.0")}), "label": "pkg (high)", "name": "pkg", "severity": "high", "advisories": []}]
 
             # Same revision -> pre-existing without refetching.
             base_items, new_items = CHECK.classify_npm_blocking(

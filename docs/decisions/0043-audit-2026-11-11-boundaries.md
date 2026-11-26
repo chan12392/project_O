@@ -94,18 +94,20 @@
 
 ## 개정 1 (2026-11-26): `pull_request_target` 기본 브랜치 평가와 공개 저장소 정책 반영 메모
 
-- GitHub Actions 보안 변경으로 `pull_request_target`은 PR의 base 브랜치(`test_2`)가 아니라 **저장소의 기본 브랜치(`main`)**에 있는 워크플로 파일을 평가·실행한다. `main`의 `branch-flow.yml`이 아직 `on: pull_request:` 상태인 동안 `test_2` 계열 브랜치에서 연 PR은 `pull_request`·`pull_request_target` 어느 쪽에도 걸리지 않아 `check`가 미실행된다. `branch-flow.yml` 변경은 `main`까지 반영돼야 동작한다.
+- GitHub Actions 보안 변경으로 `pull_request_target`은 PR의 base 브랜치(`test_2`)가 아니라 **저장소의 기본 브랜치(`main`)**에 있는 워크플로 파일을 평가·실행한다. `pull_request`는 PR의 병합 결과에 든 파일을 쓴다. 그래서 `main`의 `branch-flow.yml`이 아직 `on: pull_request:`인 동안에는, 병합 결과에 `on: pull_request_target:` 판이 든 PR이 어느 이벤트에도 걸리지 않아 `check`가 미실행된다. `branch-flow.yml` 변경은 `main`까지 반영돼야 동작한다.
 - 공개 저장소(`visibility: public`)에서는 2026-12-02부터 GitHub이 `pull_request_target`을 기본 차단한다. `branch-flow.yml`을 계속 `pull_request_target`으로 유지하려면 대표가 저장소 `Settings → Actions → Policies`에서 `.github/workflows/branch-flow.yml`에 대한 Actions event policy로 `pull_request_target`을 명시 허용해야 한다.
 
 ### 근거 (2026-11-26 조회)
 
 - `gh run list --workflow branch-flow.yml`: 마지막 실행은 2026-11-11T06:44Z(`pull_request`)이고, 그 뒤 실행이 없다. `--event pull_request_target` 실행은 저장소 전체에서 0건이다. `pull_request_target`으로 바꾼 커밋(`6cd777f`, 2026-11-11 16:45 KST = 07:45Z)과 시점이 맞는다.
-- 기본 브랜치는 `main`이고, `main`의 `branch-flow.yml`은 아직 `on: pull_request:`다(마지막 변경 `3900cb1`, 2026-11-09). `test_2` 이후 브랜치의 파일은 `on: pull_request_target:`다. `pull_request` 이벤트는 PR 쪽 파일을 읽어 트리거가 없고, `pull_request_target` 이벤트는 `main`의 파일을 읽어 트리거가 없다.
+- 기본 브랜치는 `main`이고, `main`의 `branch-flow.yml`은 아직 `on: pull_request:`다(마지막 변경 `3900cb1`, 2026-11-09). 보호 브랜치별 트리거는 `test_2`만 `pull_request_target`이고, `test_1`·`test_1_hotfix`·`main`·`main_hotfix`는 `pull_request`다. 병합 결과에 `test_2` 판이 든 PR은 두 이벤트 모두 트리거가 없다. `pull_request` 이벤트는 PR 쪽 파일을 읽고, `pull_request_target` 이벤트는 `main`의 파일을 읽기 때문이다.
+- 그래서 `check`가 빠지는 것은 전환 중인 PR뿐이다. 해당하는 PR은 `test_2` 대상 PR과, `test_2` 계열 head를 다른 보호 브랜치로 올리는 PR(예: `test_2` → `test_1`)이다. `main`·`test_1`에서 갈라 핫픽스로 올리거나 `test_1` → `main`처럼 병합 결과가 `pull_request` 판인 PR은 지금도 PR 자신의 파일로 `check`가 돈다.
 - 규칙 집합 4개(`main`, `test_1`, `test_2`, 핫픽스)는 모두 `policy`·`check`를 필수 검사로 요구한다. 그래서 #128~#132가 모두 `BLOCKED`였다.
 - 결제 문제나 이벤트 차단은 원인이 아니다. 같은 기간 `guard.yml`(`pull_request`)은 정상으로 돌았다. GitHub의 시범 차단(2026-11-09·11-16 16:00~18:00Z)에 걸렸다면 실패한 실행이 남았어야 하는데, 실행 자체가 없다. `GET /repos/chan12392/project_O/actions/policies`는 `total_count: 0`(정책 없음)이다.
 
 ### 대표가 할 일
 
-1. `pull_request_target` 버전의 `branch-flow.yml`을 `main`에 넣는다. 다음 정식 릴리스(`test_2` → `test_1` → `main`)나 `main_hotfix` 경로(`main`에서 가른 작업 브랜치 → `main_hotfix` → `main`) 중 하나로 넣는다. 반영 전까지는 `main` 대상 PR을 포함해 모든 PR에 `check`가 없으므로, 그 병합은 관리자 우회로 한다.
-2. 2026-12-02 전에 `Settings → Actions → Policies`(REST: `POST /repos/chan12392/project_O/actions/policies`)에서 대상 워크플로 `.github/workflows/branch-flow.yml`, 허용 이벤트 `pull_request_target`(규칙 `restrict_action_events`)로 정책을 만든다.
-3. 두 단계를 마친 뒤 시험 PR 하나에서 `check`가 실행되는지 확인한다.
+1. **`main` 반영**: `pull_request_target` 판 `branch-flow.yml`을 `main`에 넣는다. 다음 정식 릴리스(`test_2` → `test_1` → `main`)나 `main_hotfix` 경로(`main`에서 가른 작업 브랜치 → `main_hotfix` → `main`) 중 하나로 넣는다. 그 경로의 PR도 병합 결과에 새 판이 들어 `check`가 빠지는 전환 PR이다. 그래서 반영 전까지 위의 전환 PR만 관리자 우회로 병합한다.
+2. **정책**: 2026-12-02 전에 `Settings → Actions → Policies`(REST: `POST /repos/chan12392/project_O/actions/policies`)에서 정책을 만든다. 대상 워크플로는 `.github/workflows/branch-flow.yml` **하나만**, 허용 이벤트는 `pull_request_target`(규칙 `restrict_action_events`)이다.
+3. **확인**: 새 PR 하나를 열어, 최신 커밋에 필수 `check`가 실행되고 충족되는지 본다.
+4. **기존 PR**: 이미 열린 PR에는 새 이벤트가 있어야 `check`가 붙는다. 새 커밋 push(`synchronize`), 닫았다 다시 열기(`reopen`), 또는 제목·본문 수정(`edited`, 트리거 유형에 포함) 중 하나를 한다.

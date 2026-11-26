@@ -200,22 +200,29 @@ def no_compatible_fix(item):
     return fix is False or (isinstance(fix, dict) and fix.get("isSemVerMajor") is True)
 
 
-def npm_finding_key(name, item, locked):
-    via_keys = []
+def npm_finding_units(name, item, locked):
+    """One (package, advisory, node, locked version) unit per advisory and installed copy.
+
+    The base comparison works on these units rather than on a whole audit entry, so a PR that
+    removes one of two advisories (or one of two copies) still matches the base for the rest.
+    """
+    via_keys = set()
     for via in item.get("via") or []:
         if isinstance(via, dict):
-            via_keys.append(str(via.get("url") or via.get("source") or via.get("title") or via.get("name") or ""))
+            via_keys.add(str(via.get("url") or via.get("source") or via.get("title") or via.get("name") or ""))
         else:
-            via_keys.append(f"via:{via}")
-    node_versions = []
+            via_keys.add(f"via:{via}")
+    node_versions = set()
     for node in item.get("nodes") or []:
         entry = locked.get(node) if isinstance(locked, dict) else None
         version = entry.get("version") if isinstance(entry, dict) else None
-        node_versions.append((str(node), str(version or "")))
-    return (name, tuple(sorted(set(via_keys))), tuple(sorted(set(node_versions))))
+        node_versions.add((str(node), str(version or "")))
+    return frozenset((name, via, node, version)
+                     for via in (via_keys or {""})
+                     for node, version in (node_versions or {("", "")}))
 
 
-def npm_audit(folder, run=subprocess.run, fetch=request_text, lock_only=False, quiet=False):
+def npm_audit(folder, run=subprocess.run, fetch=request_text, lock_only=False, quiet=False, units_out=None):
     folder = Path(folder)
     command = ["cmd.exe", "/d", "/c", "npm.cmd"] if os.name == "nt" else ["npm"]
     bundled = folder.is_file()
@@ -261,13 +268,16 @@ def npm_audit(folder, run=subprocess.run, fetch=request_text, lock_only=False, q
         if not isinstance(item, dict):
             raise ValueError(f"npm audit failed in {label}: malformed entry for {name}")
         advisories = [via["url"] for via in item.get("via") or [] if isinstance(via, dict) and via.get("url")]
+        units = npm_finding_units(name, item, locked)
+        if units_out is not None:
+            units_out.update(units)
         if not bundled and no_compatible_fix(item) and dev_only_entry(locked, item):
             warnings.append(name)
             if not quiet:
                 print(f"DEV-ONLY, NO FIX: {name} ({item.get('severity')})" + (f" {' '.join(advisories)}" if advisories else ""))
         else:
             blocking.append({
-                "key": npm_finding_key(name, item, locked),
+                "units": units,
                 "label": f"{name} ({item.get('severity')})",
                 "name": name,
                 "severity": item.get("severity"),
@@ -303,13 +313,15 @@ def classify_npm_blocking(head_target, base_target, blocking, run=subprocess.run
             return [], list(blocking)
         if head_lock.is_file() and head_lock.read_bytes() == base_lock.read_bytes():
             return list(blocking), []
-    base_keys = set()
+    # Every advisory unit the base has counts, including the dev-only ones it only warned about:
+    # a fix becoming available upstream is not something the PR brought in.
+    base_units = set()
     try:
-        npm_audit(base_target, run=run, fetch=fetch, lock_only=True, quiet=True)
-    except NpmAuditFailure as base_failure:
-        base_keys = {entry["key"] for entry in base_failure.blocking}
-    base_items = [entry for entry in blocking if entry["key"] in base_keys]
-    new_items = [entry for entry in blocking if entry["key"] not in base_keys]
+        npm_audit(base_target, run=run, fetch=fetch, lock_only=True, quiet=True, units_out=base_units)
+    except NpmAuditFailure:
+        pass
+    base_items = [entry for entry in blocking if entry["units"] <= base_units]
+    new_items = [entry for entry in blocking if not entry["units"] <= base_units]
     return base_items, new_items
 
 
@@ -325,6 +337,14 @@ def main(root, base=None, allow_base_advisories=False):
     if allow_base_advisories and base is None:
         print("FAIL: --allow-base-advisories requires --base", file=sys.stderr)
         return 1
+    # The first line of every run names the mode, so a CI log shows whether the base comparison
+    # actually ran (a checker that ignored its options would not print it).
+    if base is None:
+        print("MODE: full strict (no base comparison)")
+    elif allow_base_advisories:
+        print(f"MODE: base comparison, pre-existing advisories warn (base={base})")
+    else:
+        print(f"MODE: base comparison, strict (base={base})")
     errors = []
     new_advisories = []
     base_advisories = []
