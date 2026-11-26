@@ -78,10 +78,22 @@ pub fn catalog(home: &Path, provider: ProviderId, profile_root: Option<&Path>, c
     let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path.with_extension("lock")).map_err(|e| e.to_string())?;
     lock.lock().map_err(|e| e.to_string())?;
     let old: Option<Catalog> = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let mut catalog = old.clone().unwrap_or(Catalog { provider, profile, models: Vec::new(), checked_at: None, stale: true, error: None, worker_available: false, unavailable_reason: None });
+    // #124: `opencode models` (and the status checks below) would load the project's config and
+    // plugins before any approval, so where a card without YOLO is refused no OpenCode process
+    // starts at all. The reason reaches the lead through `unavailable_reason` (worker_prompt).
+    if provider == ProviderId::OpenCode {
+        if let Some(skip) = opencode_skip(cwd) {
+            catalog.stale = true;
+            catalog.worker_available = false;
+            catalog.unavailable_reason = Some(format!("{skip}. YOLO가 아니면 이 폴더에서 OpenCode 카드를 시작하지 않습니다"));
+            catalog.error = Some(skip);
+            return save(&path, catalog);
+        }
+    }
     if !refresh {
         if let Some(catalog) = old.as_ref().filter(|c| !c.stale && c.checked_at.as_deref().and_then(crate::sys::js::parse_time).is_some_and(|at| chrono::Utc::now().signed_duration_since(at).num_seconds() < 600)) { return Ok(catalog.clone()); }
     }
-    let mut catalog = old.unwrap_or(Catalog { provider, profile, models: Vec::new(), checked_at: None, stale: true, error: None, worker_available: false, unavailable_reason: None });
     let result = (|| {
         let cli = cli.ok_or_else(|| format!("{provider} CLI를 찾지 못했습니다"))?;
         if matches!(provider, ProviderId::Agy | ProviderId::Devin) { return Err("이 에이전트는 자동 모델 목록 조회를 지원하지 않습니다".into()); }
@@ -119,10 +131,31 @@ pub fn catalog(home: &Path, provider: ProviderId, profile_root: Option<&Path>, c
             if !status.installed { Some("CLI 미설치".into()) } else if status.logged_in != Some(true) { Some("로그인 상태 미확인".into()) } else { status.profile_not_ready.or(status.profile_unsupported) }
         };
     catalog.worker_available = catalog.unavailable_reason.is_none() && !super::get(provider).terminal_card();
+    save(&path, catalog)
+}
+
+fn save(path: &Path, catalog: Catalog) -> Result<Catalog, String> {
     let temp = path.with_extension("tmp");
     fs::write(&temp, serde_json::to_vec(&catalog).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     fs::rename(temp, path).map_err(|e| e.to_string())?;
     Ok(catalog)
+}
+
+/// Why OpenCode must not start in `cwd` (#124), checked like a card start (#37): OpenCode searches
+/// the folder it starts in and every parent, so a relative `cwd` is made absolute and a linked one
+/// is also checked where it really is. A folder that cannot be resolved is not looked up (fail closed).
+fn opencode_skip(cwd: &Path) -> Option<String> {
+    let resolved = std::path::absolute(cwd).and_then(|absolute| fs::canonicalize(cwd).map(|_| absolute));
+    let absolute = match resolved {
+        Ok(absolute) => absolute,
+        Err(e) => return Some(format!("작업 폴더 {}를 확인하지 못해 OpenCode 모델 목록 조회를 건너뛰었습니다 ({e})", cwd.to_string_lossy())),
+    };
+    let real = std::path::PathBuf::from(crate::run::store::resolved_path(&cwd.to_string_lossy()));
+    super::opencode::project_config(&absolute).or_else(|| super::opencode::project_config(&real)).map(|found| project_config_skip(&found))
+}
+
+fn project_config_skip(found: &Path) -> String {
+    format!("{}이 있어 OpenCode 모델 목록 조회를 건너뛰었습니다 (프로젝트 설정·플러그인이 조회 중 실행될 수 있음)", found.to_string_lossy())
 }
 
 pub fn validate(catalog: &Catalog, model: &str, effort: Option<&str>) -> Result<(), String> {
@@ -165,9 +198,111 @@ mod tests {
         assert!(parse(ProviderId::Claude, "{\"models\":[]}").is_empty());
     }
 
+    /// A test folder removed when the test ends, also on failure. Links inside are removed, not followed.
+    struct Scratch(std::path::PathBuf);
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("o-model-{name}-{}", crate::run::store::new_run_id(chrono::Utc::now())));
+            fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    /// Skipped without starting any OpenCode process: the status checks would have replaced
+    /// `unavailable_reason` ("CLI 미설치", "로그인 상태 미확인" or none), so the skip text there shows they never ran.
+    fn assert_skipped(catalog: &Catalog, found: &Path, context: &str) {
+        let skip = project_config_skip(found);
+        assert_eq!(catalog.error.as_deref(), Some(skip.as_str()), "{context}");
+        assert!(catalog.unavailable_reason.as_deref().is_some_and(|r| r.starts_with(&skip) && r.contains("YOLO")), "{context}: {:?}", catalog.unavailable_reason);
+        assert!(catalog.stale && !catalog.worker_available, "{context}");
+    }
+
+    /// #124: the automatic lookup (lead send, model picker, fallback) must not start OpenCode where
+    /// project config or plugins would load: `opencode.json`/`.jsonc` in a parent, `.opencode/plugins`,
+    /// with no cache, a forced refresh, either profile, and the reason reaches the lead's prompt.
+    #[test]
+    fn opencode_lookup_skips_projects_with_their_own_config() {
+        let scratch = Scratch::new("opencode");
+        let dir = &scratch.0;
+        let (home, profile) = (dir.join("home"), dir.join("profile"));
+        let (json, jsonc, plugin) = (dir.join("json"), dir.join("jsonc"), dir.join("plugin-project"));
+        let plugins = plugin.join(".opencode").join("plugins");
+        for folder in [json.join("child"), jsonc.join("child"), plugins.clone()] { fs::create_dir_all(folder).unwrap(); }
+        fs::write(json.join("opencode.json"), "{}").unwrap();
+        fs::write(jsonc.join("opencode.jsonc"), "// fixture\n{}").unwrap();
+        // Harmless fixture: if OpenCode ever loaded it, the marker file would appear.
+        let marker = dir.join("plugin-ran");
+        fs::write(plugins.join("fixture.js"), format!("import {{ writeFileSync }} from \"node:fs\";\nexport const Fixture = async () => {{ writeFileSync({:?}, \"ran\"); return {{}}; }};\n", marker.to_string_lossy())).unwrap();
+        let cases = [(json.join("child"), json.join("opencode.json")), (jsonc.join("child"), jsonc.join("opencode.jsonc")), (plugin.clone(), plugin.join(".opencode"))];
+        for (cwd, found) in &cases {
+            for (root, refresh) in [(Some(profile.as_path()), false), (Some(profile.as_path()), true), (None, false), (None, true)] {
+                let catalog = catalog(&home, ProviderId::OpenCode, root, cwd, refresh).unwrap();
+                assert_skipped(&catalog, found, &format!("{} {root:?} {refresh}", cwd.display()));
+                assert!(catalog.checked_at.is_none() && catalog.models.is_empty());
+            }
+        }
+        let prompt = worker_prompt(&home, Some(&profile), &cases[0].0);
+        assert!(prompt.contains(&project_config_skip(&cases[0].1).replace('\\', "\\\\")), "{prompt}");
+        assert!(!marker.exists());
+    }
+
+    /// #124: an old cache (expired or still fresh) neither starts OpenCode nor hides the skip; the
+    /// models it holds stay, marked stale, with the time they were last checked.
+    #[test]
+    fn opencode_lookup_skip_keeps_cached_models_without_a_lookup() {
+        let scratch = Scratch::new("opencode-cache");
+        let dir = &scratch.0;
+        let (home, profile, project) = (dir.join("home"), dir.join("profile"), dir.join("project"));
+        fs::create_dir_all(project.join("child")).unwrap();
+        fs::write(project.join("opencode.json"), "{}").unwrap();
+        let cwd = project.join("child");
+        for minutes in [11, 1] {
+            let path = cache_path(&home, ProviderId::OpenCode, Some(&profile), &cwd);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let checked = (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339();
+            let model = Model { id: "fixture/model".into(), label: "Fixture".into(), hint: None, efforts: Vec::new() };
+            let old = Catalog { provider: ProviderId::OpenCode, profile: profile.to_string_lossy().into_owned(), models: vec![model.clone()], checked_at: Some(checked.clone()), stale: false, error: None, worker_available: true, unavailable_reason: None };
+            fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+            for refresh in [false, true] {
+                let catalog = catalog(&home, ProviderId::OpenCode, Some(&profile), &cwd, refresh).unwrap();
+                assert_skipped(&catalog, &project.join("opencode.json"), &format!("{minutes}분 전 캐시, refresh {refresh}"));
+                assert_eq!((catalog.models, catalog.checked_at.as_deref()), (vec![model.clone()], Some(checked.as_str())));
+            }
+        }
+    }
+
+    /// #124: a relative folder is checked from where it really is, and a linked one (a junction on
+    /// Windows) at its target too: OpenCode would start in the same folder and search its parents.
+    #[test]
+    fn opencode_lookup_checks_the_resolved_folder() {
+        let scratch = Scratch::new("opencode-link");
+        let dir = &scratch.0;
+        let target = dir.join("configured").join("real");
+        let elsewhere = dir.join("elsewhere");
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(dir.join("configured").join("opencode.json"), "{}").unwrap();
+        let link = elsewhere.join("link");
+        #[cfg(windows)]
+        assert!(crate::sys::proc::hide_window(Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(&link).arg(&target)).output().unwrap().status.success());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(super::super::opencode::project_config(&link).is_none(), "the link's own parents have no config");
+        // Found where the link really points (the temp folder may be a short 8.3 name, e.g. RUNNER~1).
+        let real = std::path::PathBuf::from(crate::run::store::resolved_path(&dir.join("configured").to_string_lossy()));
+        assert_eq!(opencode_skip(&link), Some(project_config_skip(&real.join("opencode.json"))));
+        assert_eq!(opencode_skip(&elsewhere), None);
+        // A folder that cannot be resolved is not looked up at all.
+        assert!(opencode_skip(&dir.join("missing")).is_some_and(|why| why.contains("확인하지 못해")));
+    }
+
     #[test]
     fn cache_separates_profiles_and_projects_and_marks_old_metadata() {
-        let dir = std::env::temp_dir().join(format!("o-model-cache-{}", crate::run::store::new_run_id(chrono::Utc::now())));
+        let scratch = Scratch::new("cache");
+        let dir = scratch.0.clone();
         let profile = dir.join("profile-a");
         let cwd = dir.join("project-a");
         let path = cache_path(&dir, ProviderId::Claude, Some(&profile), &cwd);

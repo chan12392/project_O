@@ -213,3 +213,26 @@ fn agents_cannot_close_tabs_or_take_writer() {
         assert_eq!(output.status.code(), Some(1));
     }
 }
+
+/// #124: `--project .` (or any relative folder) is checked from where `o` really runs, so an
+/// OpenCode config in a parent still skips the model lookup. PATH is empty: before the fix this
+/// ended "CLI를 찾지 못했습니다" because the lexical "." never reached the parent's config.
+#[test]
+fn opencode_models_for_a_relative_project_see_the_parent_config() {
+    let (base, project) = setup("opencode-relative");
+    let child = Path::new(&project).join("child");
+    fs::create_dir_all(&child).unwrap();
+    fs::write(Path::new(&project).join("opencode.json"), "{}").unwrap();
+    for args in [&["agents", "models", "opencode", "--project", ".", "--json"][..], &["lead", "models", "--provider", "opencode", "--project", "."][..]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_o"))
+            .args(args).current_dir(&child)
+            .env("LOCALAPPDATA", &base).env("PATH", "")
+            .env_remove("O_AGENT_ROLE").env_remove("O_CARD_ID")
+            .output().unwrap();
+        let catalog = json_of(&output);
+        let error = catalog["error"].as_str().unwrap_or_default();
+        assert!(error.contains("opencode.json") && error.contains("건너뛰었습니다"), "{args:?}: {catalog}");
+        assert_eq!(catalog["workerAvailable"], false, "{args:?}");
+    }
+    let _ = fs::remove_dir_all(&base);
+}
