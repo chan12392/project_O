@@ -5,6 +5,21 @@ use o_core::{run::{events::{CardStatus, OEvent}, plan::{Card, Plan, ProviderId},
 use serde_json::json;
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--o-handle-owner") {
+        let args = std::env::args_os().skip(2).collect::<Vec<_>>();
+        std::process::exit(i32::from(o_core::sys::win_launch::run_handle_owner(&args).is_err()));
+    }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "_job-watch") {
+        let args = std::env::args().skip(2).collect::<Vec<_>>();
+        std::process::exit(i32::from(o_core::run::job_watch::run(&args).is_err()));
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--o-mac-worker") {
+        let args = std::env::args_os().skip(2).collect::<Vec<_>>();
+        std::process::exit(i32::from(o_core::sys::macos_worker::run_helper(&args).is_err()));
+    }
     let exe = std::env::current_exe().unwrap();
     let args: Vec<_> = std::env::args().skip(1).collect();
     let name = exe.file_stem().unwrap().to_string_lossy();
@@ -14,6 +29,13 @@ fn main() {
         else if args == ["auth", "status"] { println!("{}", json!({"loggedIn":true})); }
         else if args == ["login", "status"] { println!("Logged in using ChatGPT"); }
         else if args == ["debug", "models"] { println!("{}", json!({"models":[{"slug":"target-model","display_name":"Target fixture","visibility":"list","supported_reasoning_levels":[{"effort":"medium"}]}]})); }
+        else if name == "codex" && args.first().is_some_and(|arg| arg == "exec") {
+            assert!(args.windows(2).any(|w| w == ["resume", "target-session"]), "{args:?}");
+            assert!(args.windows(2).any(|w| w == ["-m", "target-model"]), "{args:?}");
+            assert_eq!(std::env::current_dir().unwrap().file_name().unwrap(), "continued-workspace");
+            println!("{}", json!({"type":"item.completed","item":{"type":"agent_message","text":"Fixture continued"}}));
+            println!("{}", json!({"type":"turn.completed","usage":{"input_tokens":9,"cached_input_tokens":3,"output_tokens":1}}));
+        }
         else { panic!("unexpected metadata request: {args:?}"); }
         return;
     }
@@ -41,10 +63,78 @@ fn main() {
         std::env::set_var("CLAUDE_CONFIG_DIR", base.join("claude-profile"));
     }
     for provider in ["claude", "codex"] { assert!(o_core::sys::resolve::resolve_cli(provider).unwrap().command.starts_with(&bin)); }
+    match args.as_slice() {
+        [case] if case == "before-switch" => return queued_followup(&base, true, false),
+        [case] if case == "after-switch" => return queued_followup(&base, false, false),
+        _ => {}
+    }
+    queued_followup(&base, false, false);
+    queued_followup(&base, true, false);
+    queued_followup(&base, true, true);
     for isolated in [false, true] { exercise(&base, isolated, "success"); }
     for scenario in ["off", "late-off", "target-quota", "invalid-model", "unsafe-tool"] { exercise(&base, false, scenario); }
     for preblocked in [false, true] { lead_fallback(&base, preblocked); }
-    println!("fallback runner: 7 card and 2 lead scenarios passed without provider calls");
+    println!("fallback runner: 7 card, 2 lead and 3 follow-up scenarios passed without provider calls");
+}
+
+fn queued_followup(base: &Path, queued_before_switch: bool, target_blocked: bool) {
+    use o_core::run::{followup, input::RunInput};
+    use o_core::usage::fallback::Target;
+    let dir = base.join(format!("queued-followup-{queued_before_switch}-{target_blocked}"));
+    let home = dir.join("state");
+    let project = dir.join("project");
+    let workspace = dir.join("state-worktrees/source/1/continued-workspace");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&workspace).unwrap();
+    let plan = Plan { title: "fixture".into(), project: project.to_string_lossy().into_owned(), cards: vec![Card { id: "a".into(), provider: ProviderId::Claude, role: None, task: "Read file.txt".into(), model: Some("source-model".into()), effort: Some("medium".into()), depends_on: vec![], resources: vec![] }] };
+    store::create_run(&home, "source", &plan).unwrap();
+    fs::write(store::run_dir(&home, "source").join("isolated-worktrees"), "").unwrap();
+    fs::write(home.join("usage.json"), json!({"at": chrono::Utc::now().to_rfc3339(), "profile": "own"}).to_string()).unwrap();
+    let original = store::read_plan(&home, "source").unwrap();
+    let at = o_core::sys::js::now_iso();
+    let emit = |event| store::append_event(&home, "source", &event).unwrap();
+    emit(OEvent::CardTool { at: at.clone(), card_id: "a".into(), name: "O 작업 폴더".into(), summary: workspace.to_string_lossy().into_owned() });
+    emit(OEvent::CardSession { at: at.clone(), card_id: "a".into(), session_id: "source-session".into() });
+    let switch = || {
+        emit(OEvent::CardFallback { at: at.clone(), card_id: "a".into(), from: ProviderId::Claude, from_model: Some("source-model".into()), target: Target { provider: ProviderId::Codex, model: "target-model".into() }, reason: "fixture quota".into() });
+        emit(OEvent::CardSession { at: at.clone(), card_id: "a".into(), session_id: "target-session".into() });
+    };
+    if !queued_before_switch {
+        switch();
+        store::set_cooldown(&home, ProviderId::Claude, "", chrono::Utc::now()).unwrap();
+    }
+    let captured = Mutex::<Option<RunInput>>::new(None);
+    let run = followup::start(&home, "source", "a", "Continue the task", &|_, input| {
+        *captured.lock().unwrap() = Some(input.clone());
+        Ok(())
+    }).unwrap();
+    let input = captured.into_inner().unwrap().unwrap();
+    if queued_before_switch {
+        assert_eq!(input.plan().cards[0].provider, ProviderId::Claude);
+        switch();
+        let expired = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        store::set_cooldown(&home, ProviderId::Claude, &expired, chrono::Utc::now()).unwrap();
+    } else {
+        assert_eq!(input.plan().cards[0].provider, ProviderId::Codex);
+        assert_eq!(input.plan().cards[0].model.as_deref(), Some("target-model"));
+    }
+    emit(OEvent::CardEnd { at, card_id: "a".into(), status: CardStatus::Done, result: None, exit_code: Some(0) });
+    if target_blocked {
+        store::set_cooldown(&home, ProviderId::Codex, "", chrono::Utc::now()).unwrap();
+        assert!(runner::run_detached(&input).unwrap_err().contains("codex"));
+        let events = store::read_events(&home, &run);
+        assert!(events.iter().any(|event| matches!(event, OEvent::RunBlocked { violations, .. } if violations.iter().any(|v| v.rule == "provider-cooldown"))));
+        assert!(!events.iter().any(|event| matches!(event, OEvent::CardStart { .. })));
+        return;
+    }
+    runner::run_detached(&input).unwrap();
+    assert!(store::read_events(&home, &run).iter().any(|event| matches!(event, OEvent::CardEnd { status: CardStatus::Done, result: Some(result), .. } if result == "Fixture continued")), "{:?}", store::read_events(&home, &run));
+    let next = followup::target(&home, &run, "a").unwrap();
+    assert_eq!(next.card.provider, ProviderId::Codex);
+    assert_eq!(next.card.model.as_deref(), Some("target-model"));
+    assert_eq!(next.session.as_deref(), Some("target-session"));
+    assert_eq!(next.workspace, Path::new(&store::resolved_path(&workspace.to_string_lossy())));
+    assert_eq!(store::read_plan(&home, "source").unwrap(), original);
 }
 
 fn git(project: &Path, args: &[&str]) {

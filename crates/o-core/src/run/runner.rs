@@ -161,7 +161,11 @@ pub fn run_plan_with(
 /// In-process callers supply the same captured input as a detached runner.
 pub fn run_input(input: &RunInput, clean: Option<&Path>, spawner: Arc<Spawner>) -> io::Result<CardStatus> {
     let followup = input.followup.as_ref().map(|source| source.target(&input.home)).transpose().map_err(io::Error::other)?;
-    run_plan_with_input(input, clean, spawner, Workdir::of(&input.plan.project), &HashMap::new(), followup)
+    let mut execution = input.clone();
+    if let Some((source, target)) = input.followup.as_ref().zip(followup.as_ref()) {
+        source.bind(&mut execution, target)?;
+    }
+    run_plan_with_input(&execution, clean, spawner, Workdir::of(&input.plan.project), &HashMap::new(), followup)
 }
 
 fn run_plan_with_input(input: &RunInput, clean: Option<&Path>, spawner: Arc<Spawner>, workdir: Workdir, not_ready: &HashMap<ProviderId, String>, followup: Option<super::followup::Target>) -> io::Result<CardStatus> {
@@ -568,9 +572,13 @@ pub fn run_detached(input: &RunInput) -> Result<(), String> {
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         // Others tell a live run from one whose runner died by this (`store::run_is_live`).
         let _ = mark_runner(home, run_id);
-        let plan = serde_json::to_value(&input.plan).map_err(|e| e.to_string())?;
-        raw = Some(plan.clone());
+        raw = Some(serde_json::to_value(&input.plan).map_err(|e| e.to_string())?);
         let queued = wait_for_followup(input)?;
+        let mut execution = input.clone();
+        if let Some((source, (_, target))) = input.followup.as_ref().zip(queued.as_ref()) {
+            source.bind(&mut execution, target).map_err(|e| e.to_string())?;
+        }
+        let plan = serde_json::to_value(&execution.plan).map_err(|e| e.to_string())?;
         // Codex reports usage only when asked: refresh a stale reading before the budget check.
         let probed = |c: &Value| c.get("provider").and_then(Value::as_str) == Some("codex");
         if plan.get("cards").and_then(Value::as_array).is_some_and(|cards| cards.iter().any(probed)) {
@@ -598,7 +606,7 @@ pub fn run_detached(input: &RunInput) -> Result<(), String> {
                 not_ready.insert(ProviderId::OpenCode, reason);
             }
         }
-        run_plan_with_input(input, clean.as_deref(), Arc::new(official_command), workdir, &not_ready, queued.as_ref().map(|(_, target)| target.clone())).map_err(|e| e.to_string())?;
+        run_plan_with_input(&execution, clean.as_deref(), Arc::new(official_command), workdir, &not_ready, queued.as_ref().map(|(_, target)| target.clone())).map_err(|e| e.to_string())?;
         Ok(())
     }))
     .unwrap_or_else(|panic| {
@@ -676,13 +684,14 @@ fn wait_for_followup(input: &RunInput) -> Result<Option<(fs::File, super::follow
         thread::sleep(Duration::from_millis(500));
     }
     let target = followup.target(home)?;
+    let effective = &target.card;
     let mut capacity_notice = false;
     loop {
         if stop_requested(home, run_id) { return Err("후속 작업이 시작 전에 중지되었습니다".into()); }
         let ctx = policy_context(home, Utc::now()).map_err(|e| e.to_string())?;
         let total: usize = ctx.active_by_provider.values().sum();
-        if total < LIMITS.max_active_total && ctx.active_by_provider.get(&c.provider).copied().unwrap_or(0) < LIMITS.max_active_per_provider(c.provider) { break; }
-        if finished_reservations_block(home, c, &plan.project, true).map_err(|e| e.to_string())? { return Err("종료된 카드의 예약이 남아 후속 작업을 시작하지 못했습니다. o resources --json으로 확인하세요".into()); }
+        if total < LIMITS.max_active_total && ctx.active_by_provider.get(&effective.provider).copied().unwrap_or(0) < LIMITS.max_active_per_provider(effective.provider) { break; }
+        if finished_reservations_block(home, effective, &plan.project, true).map_err(|e| e.to_string())? { return Err("종료된 카드의 예약이 남아 후속 작업을 시작하지 못했습니다. o resources --json으로 확인하세요".into()); }
         if !capacity_notice {
             emit(OEvent::CardQueued { at: now_iso(), card_id: card.clone(), reason: "실행 가능한 자리를 기다립니다".into() })?;
             capacity_notice = true;
