@@ -7,7 +7,8 @@ The Windows installer includes [Grafly](https://github.com/chan12392/grafly) at 
 The installed `grafly/` directory includes Grafly's MIT license and notices, the
 Node.js license, and each installed npm package's metadata and distributed license files.
 The `standardwebhooks` npm package declares MIT but omits a license file; the source
-repository's license at the package's `gitHead` is included separately in that directory.
+repository's MIT library license (`libraries/LICENSE`, Copyright Svix) at the package's
+`gitHead` is included separately in that directory.
 
 ## Orca
 

@@ -17,9 +17,14 @@ for (const [name, entry] of Object.entries(lock.packages)) {
   if (!entry.license || pkg.version !== entry.version || pkg.license !== entry.license) {
     throw new Error(`Grafly package metadata mismatch: ${name}`);
   }
-  let licenses = readdirSync(dir).filter((file) => /^licen[sc]e(?:$|[._-])/i.test(file));
+  let licenses = readdirSync(dir).filter((file) => /^licen[sc]e(?:$|[._-])/i.test(file) && readFileSync(join(dir, file), "utf8").trim().length > 0);
   if (!licenses.length && name === "node_modules/standardwebhooks" && entry.version === "1.1.1") {
-    if (!existsSync(join(root, "STANDARD-WEBHOOKS-UPSTREAM-LICENSE.txt"))) throw new Error("Missing standardwebhooks upstream license");
+    const upstreamPath = join(root, "STANDARD-WEBHOOKS-UPSTREAM-LICENSE.txt");
+    if (!existsSync(upstreamPath)) throw new Error("Missing standardwebhooks upstream license");
+    const upstreamText = readFileSync(upstreamPath, "utf8");
+    if (!/\bMIT License\b/i.test(upstreamText) || !/Permission is hereby granted, free of charge/.test(upstreamText) || !/Copyright \(c\) 2023 Svix\b/.test(upstreamText)) {
+      throw new Error("standardwebhooks upstream license is not the expected Svix MIT license");
+    }
     licenses = ["../../STANDARD-WEBHOOKS-UPSTREAM-LICENSE.txt (upstream)"];
   }
   if (!licenses.length) throw new Error(`Missing Grafly package license: ${name}`);
