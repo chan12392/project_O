@@ -1,0 +1,76 @@
+name: installer
+
+# Installer check without publishing (ADR-0038 amendment 1): builds the NSIS installer exactly as release.yml
+# does, then runs the release smoke test and the uninstall/data test on a throwaway Windows runner.
+# Nobody has to install a test build on their own PC, and an installer break shows up on the PR
+# instead of at the first test_1 release.
+#
+# Nothing here publishes, signs or attests: no secrets, no `release` environment, read-only token.
+# A release build of the workspace takes a while, so pull requests run it only when they touch
+# the installer's inputs below. Other PRs still get the full guard.yml checks.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/installer.yml
+      - .github/workflows/release.yml
+      - scripts/build-installer.ps1
+      - scripts/test-installer.ps1
+      - scripts/prepare-grafly.ps1
+      - scripts/prepare-sidecar.mjs
+      - scripts/check-grafly-licenses.mjs
+      - scripts/installer/**
+      - app/package.json
+      - app/package-lock.json
+      - app/src-tauri/tauri.conf.json
+      - app/src-tauri/Cargo.toml
+      - app/src-tauri/build.rs
+      - app/src-tauri/src/uninstall.rs
+      - crates/o-core/src/graph/grafly.rs
+  workflow_dispatch:
+
+concurrency:
+  group: installer-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    # Fork PRs run no code here; branch-flow.yml rejects them.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: 설치 파일 빌드 (서명 없음)
+        id: build
+        shell: pwsh
+        run: |
+          # No signing settings reach this job; build-installer.ps1 says the build is unsigned.
+          $env:PROJECT_O_BUILD_SHA = '${{ github.sha }}'
+          $env:PROJECT_O_BUILD_TIME = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          ./scripts/build-installer.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $setup = Get-ChildItem target/release/bundle/nsis -Filter '*-setup.exe' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          "setup=$($setup.FullName)" >> $env:GITHUB_OUTPUT
+          "설치 파일: $($setup.Name) ($([math]::Round($setup.Length / 1MB, 1)) MB)" >> $env:GITHUB_STEP_SUMMARY
+      - name: 설치 연기 시험 (release.yml과 같은 스크립트)
+        shell: pwsh
+        env:
+          SETUP: ${{ steps.build.outputs.setup }}
+        run: ./scripts/installer/smoke-test.ps1 -Setup $env:SETUP
+      - name: 제거·데이터 정리 시험 (scripts/test-installer.ps1)
+        shell: pwsh
+        env:
+          SETUP: ${{ steps.build.outputs.setup }}
+        run: ./scripts/test-installer.ps1 -Setup $env:SETUP

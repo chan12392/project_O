@@ -1,6 +1,6 @@
 # ADR-0038: CI 전체 검사, Windows 검사, 릴리스 관문, 선택적 코드 서명
 
-- 상태: 채택
+- 상태: 채택. 개정 1 (2026-11-26): 게시 없는 설치 시험 워크플로 `installer.yml`(아래 "개정 1")
 - 날짜: 2026-11-10
 - 관련: [ADR-0003](0003-team-flow-test1-test2.md), [ADR-0021](0021-test1-hotfix-branch.md), [ADR-0031](0031-test1-approval-and-main-hotfix.md), [설치 안내](../INSTALL.md)
 
@@ -60,3 +60,32 @@
   - 업데이트가 서명을 확인하지 않는다. 지금은 크기·SHA-256만 본다. 서명이 생기면 업데이터가 설치 전에 Authenticode 게시자를 확인하도록 바꾸는 것을 따로 결정한다.
   - 실제 에이전트 관문은 사람이 돌리는 스크립트다. CI가 강제하지 않는다. 대표가 `main` 병합 전에 돌리고 결과를 PR에 적는다.
 - 되돌리기: 건너뛰기를 되살리려면 이 ADR을 대체해야 한다. 서명은 비밀을 지우면 바로 미서명 빌드로 돌아간다.
+
+## 개정 1 (2026-11-26): 게시 없이 PR에서 도는 설치 시험
+
+### 배경
+
+설치 연기 시험은 `release.yml`에만 있어 `test_1`에 push된 뒤에야 처음 돌았다. PR #131(ADR-0051, 설치 파일에 Grafly·Node 포함)은 설치 파일 빌드와 설치·제거 시험을 한 번도 돌리지 않고 `test_2`에 들어갔다. 대표 PC에는 project_O가 설치돼 있어 `scripts/build-installer.ps1`·`scripts/test-installer.ps1`을 로컬에서 돌리면 설치된 앱과 설치 위치 기억 키를 건드릴 수 있다. `scripts/test-installer.ps1`(제거·데이터 정리 시험)은 어느 CI에서도 돌지 않았다.
+
+### 결정
+
+- 새 워크플로 `.github/workflows/installer.yml`이 GitHub의 Windows 러너에서 설치 파일을 `release.yml`과 같은 `scripts/build-installer.ps1`로 빌드하고, 연기 시험과 `scripts/test-installer.ps1`을 차례로 돌린다. 버려지는 러너라 실제 사용자의 설치·데이터가 없다.
+- 언제 도나: 설치 파일의 입력(설치·준비 스크립트, `scripts/installer/`, 두 워크플로, `app/package*.json`, Tauri 설정·`Cargo.toml`·`build.rs`, 제거 도우미 `uninstall.rs`, Grafly 연결 `crates/o-core/src/graph/grafly.rs`)을 바꾼 PR에서 자동으로, 그리고 `workflow_dispatch`로 수동으로. 릴리스 빌드라 오래 걸려 다른 PR에서는 돌지 않는다. 포크 PR은 코드를 실행하지 않는다.
+- 게시·서명·증명을 하지 않는다. 읽기 전용 토큰(`contents: read`)만 쓰고 비밀과 `release` 환경을 참조하지 않는다. 그래서 PR 코드가 이 job에서 돌아도 서명 비밀이나 게시 권한에 닿지 않는다. 설치 파일을 아티팩트로 올리지 않는다: 이 빌드에는 업데이터가 요구하는 `release.yml`·`test_1` 증명이 없고(ADR-0043), 사람이 받아 설치할 파일로 오해되지 않게 한다.
+- 연기 시험 본문은 `scripts/installer/smoke-test.ps1`로 옮겨 `release.yml`과 `installer.yml`이 같은 파일을 부른다. `release.yml`의 게시 조건·권한·환경·증명은 바꾸지 않았고, 연기 시험의 검사 항목도 그대로다(서명된 빌드면 `-Signed`로 서명도 확인).
+- 이 job은 필수 검사가 아니다. 경로 필터 때문에 모든 PR에 생기지 않아 규칙 집합의 필수 검사로 두면 해당 없는 PR이 병합되지 못한다. 빨간색이면 병합하지 않는다는 규칙(AGENTS.md)을 따른다.
+
+### 처음 돌려 보고 고친 것
+
+이 워크플로를 처음 돌리자 `test_2`의 설치 파일과 시험이 네 곳에서 실패했다. 앞의 둘은 `test_1` 릴리스였다면 게시가 막혔을 문제다(마지막 릴리스 실행은 2026-11-09로 연기 시험·ADR-0040·ADR-0051보다 앞선다).
+
+- **번들 Grafly 리소스 경로.** `prepare-grafly.ps1`이 TEMP 아래 스테이지를 절대 경로(`C:/…`)로 Tauri에 넘겼는데, Tauri는 드라이브 문자를 버리고 현재 드라이브에서 찾는다. 저장소가 TEMP와 다른 드라이브(러너의 `D:`)에 있으면 빌드가 실패했다. 스테이지를 저장소의 `target/` 아래로 옮기고 `app/src-tauri` 기준 상대 경로를 넘긴다. 다른 드라이브면 분명한 오류로 멈춘다.
+- **연기 시험의 `o check`.** 기본(project_O) 프로필에서는 Codex 카드가 샌드박스 점검 기록이 있어야 통과한다(ADR-0040 개정 1). 점검에는 로그인과 모델 호출이 필요해 러너에서는 늘 `profile-not-ready`로 거부된다. 연기 시험은 `o check --profile own`으로 2카드 계획의 나머지 정책 검사를 한다.
+- **`test-installer.ps1`의 설치 폴더.** 러너의 `TEMP`는 8.3 짧은 경로(`C:\Users\RUNNER~1\…`)다. 바로가기는 긴 경로를 대상으로 저장되고, 제거기는 대상이 `/D=`로 받은 설치 폴더와 같은 바로가기만 지워서 바로가기가 남았다. 시험이 `TEMP`를 긴 경로로 바꿔 쓴다. 기본 설치 폴더(`%LOCALAPPDATA%\Programs\project_O`)는 긴 경로라 사용자 설치에는 해당하지 않는다.
+- **`test-installer.ps1`의 데이터 폴더 목록.** 제거 도우미(`uninstall.rs`의 `LOCAL_NAMES`)는 터미널 카드 기록 폴더 `project_O-term`(ADR-0042)도 지우는데 시험의 목록에는 없어 드라이런 비교가 실패했다. 시험 목록에 더하고 삭제 픽스처에도 만든다.
+- 덤으로, 사이드카 `o.exe`를 Tauri `beforeBuildCommand`와 같은 대상 triple로 빌드해 릴리스 빌드를 두 번 하지 않게 했다.
+
+### 영향
+
+- 설치 관련 PR마다 Windows 러너 시간이 든다(릴리스 빌드 + 설치 세 번).
+- 경로 필터 밖의 변경(예: `o-core`의 다른 모듈)이 설치 파일을 깨면 여전히 `test_1` 릴리스에서 처음 드러난다. 필요하면 `workflow_dispatch`로 돌린다. `workflow_dispatch`는 워크플로가 기본 브랜치(`main`)에 들어간 뒤에 쓸 수 있다.
