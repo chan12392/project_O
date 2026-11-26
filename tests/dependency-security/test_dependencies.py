@@ -141,6 +141,45 @@ class DependencyCheck(unittest.TestCase):
             self.assertEqual(CHECK.main(ROOT), 1)
         self.assertIn("FAIL: glib@0.18.5: GHSA-new", output.getvalue())
 
+    def test_bundled_grafly_lockfile_is_audited_without_dev_exemptions(self):
+        revision = CHECK.grafly_revision(ROOT / CHECK.GRAFLY_PREPARE)
+        self.assertRegex(revision, r"^[0-9a-f]{40}$")
+        with tempfile.TemporaryDirectory(prefix="project-o-dependencies-") as directory:
+            unpinned = Path(directory) / "prepare-grafly.ps1"
+            unpinned.write_text("$revision = 'main'\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "40-character"):
+                CHECK.grafly_revision(unpinned)
+
+        files = {
+            f"https://raw.githubusercontent.com/chan12392/grafly/{revision}/package.json": json.dumps({"name": "grafly", "version": "0.1.0"}),
+            f"https://raw.githubusercontent.com/chan12392/grafly/{revision}/package-lock.json": json.dumps({
+                "lockfileVersion": 3,
+                "packages": {"": {}, "node_modules/runtime-pkg": {"version": "1.0.0", "dev": True}},
+            }),
+        }
+        calls = []
+
+        def run_clean(cmd, **kwargs):
+            calls.append(cmd)
+            return CompletedProcess(cmd, 0, json.dumps({"metadata": {"vulnerabilities": {"total": 0}}}), "")
+
+        self.assertEqual(CHECK.npm_audit(ROOT / CHECK.GRAFLY_PREPARE, run_clean, files.__getitem__), [])
+        self.assertIn("--package-lock-only", calls[0])
+        self.assertIn("--omit=dev", calls[0])
+        self.assertIn("--omit=optional", calls[0])
+
+        # Bundled Grafly ships runtime packages to users: even a no-fix entry marked dev in lockfile must fail.
+        vuln_report = {
+            "vulnerabilities": {"runtime-pkg": {"name": "runtime-pkg", "severity": "moderate", "nodes": ["node_modules/runtime-pkg"], "fixAvailable": False}},
+            "metadata": {"vulnerabilities": {"total": 1}},
+        }
+        with self.assertRaisesRegex(ValueError, "bundled-grafly"):
+            CHECK.npm_audit(
+                ROOT / CHECK.GRAFLY_PREPARE,
+                lambda cmd, **kwargs: CompletedProcess(cmd, 1, json.dumps(vuln_report), ""),
+                files.__getitem__,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

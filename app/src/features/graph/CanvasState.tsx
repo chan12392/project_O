@@ -42,7 +42,7 @@ export function CanvasState({ view, loading, error, project, busy, notInstalled,
       {view && !errorCenter && notInstalled && (
         <Center
           title="grafly가 설치되어 있지 않습니다"
-          text="코드 그래프는 grafly가 만듭니다. O는 grafly를 내려받거나 설치하지 않습니다. grafly를 설치한 뒤 프로젝트에서 인덱스를 만들어 주세요."
+          text="설치 파일에 포함된 grafly를 찾지 못했습니다. 앱을 다시 설치하거나 grafly를 별도로 설치한 뒤 인덱스를 만들어 주세요."
         />
       )}
       {view && !errorCenter && !notInstalled && view.nodes.length === 0 && (

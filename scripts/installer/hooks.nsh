@@ -25,11 +25,13 @@ FunctionEnd
   Call ProjectOAvoidStateDir
   SetOutPath $INSTDIR
   !insertmacro CheckIfAppIsRunning "$INSTDIR\o.exe" "Project O CLI"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\grafly\node.exe" "Grafly"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro CheckIfAppIsRunning "$INSTDIR\project_O.exe" "Project O"
   !insertmacro CheckIfAppIsRunning "$INSTDIR\o.exe" "Project O CLI"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\grafly\node.exe" "Grafly"
   StrCpy $R5 $DeleteAppDataCheckboxState
   ; Own all data removal: Tauri's unchecked recursive paths must not run afterwards.
   StrCpy $DeleteAppDataCheckboxState 0

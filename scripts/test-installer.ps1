@@ -44,7 +44,7 @@ if ($remembered) { $remembered.Close() }
 function Install-Fixture {
     $process = Start-Process -FilePath $setupPath -ArgumentList "/S /D=$installDir" -WindowStyle Hidden -Wait -PassThru
     Assert-That ($process.ExitCode -eq 0) "Install exit: $($process.ExitCode)"
-    foreach ($name in @('project_O.exe', 'o.exe', 'o-uninstall-data.exe', 'uninstall.exe')) {
+    foreach ($name in @('project_O.exe', 'o.exe', 'o-uninstall-data.exe', 'uninstall.exe', 'grafly.cmd', 'grafly/node.exe', 'grafly/dist/entry.js', 'grafly/NODE-LICENSE.txt', 'grafly/NPM-LICENSES.txt')) {
         Assert-That (Test-Path -LiteralPath (Join-Path $installDir $name)) "Missing installed file: $name"
     }
     foreach ($shortcut in $shortcuts) { Assert-That (Test-Path -LiteralPath $shortcut) 'Missing shortcut' }
@@ -78,13 +78,18 @@ try { Start-Sleep -Seconds 120 } finally { $handle.Dispose() }
     $ready = Join-Path $fixture 'lock-ready.txt'
     $lockedBinary = Join-Path $installDir 'o.exe'
     $holder = Start-Process -FilePath (Get-Command pwsh).Source -ArgumentList "-NoProfile -File `"$holdScript`" `"$lockedBinary`" `"$ready`"" -WindowStyle Hidden -PassThru
+    $graflyReady = Join-Path $fixture 'grafly-lock-ready.txt'
+    $graflyBinary = Join-Path $installDir 'grafly/node.exe'
+    $graflyHolder = Start-Process -FilePath (Get-Command pwsh).Source -ArgumentList "-NoProfile -File `"$holdScript`" `"$graflyBinary`" `"$graflyReady`"" -WindowStyle Hidden -PassThru
     $deadline = (Get-Date).AddSeconds(15)
-    while (-not (Test-Path -LiteralPath $ready) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+    while ((-not (Test-Path -LiteralPath $ready) -or -not (Test-Path -LiteralPath $graflyReady)) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
     Assert-That (Test-Path -LiteralPath $ready) 'Lock test did not start'
+    Assert-That (Test-Path -LiteralPath $graflyReady) 'Grafly lock test did not start'
     # Exact Settings command plus PassThru, to assert the exit code.
     $keep = Start-Process -FilePath ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\project_O').UninstallString.Trim('"')) -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
     Assert-That ($keep.ExitCode -eq 0) "Keep-data exit: $($keep.ExitCode)"
     Assert-That ($holder.WaitForExit(5000)) 'The process locking bundled o.exe is still running'
+    Assert-That ($graflyHolder.WaitForExit(5000)) 'The process locking bundled Grafly is still running'
     Assert-Uninstalled
     foreach ($path in $data) { Assert-That (Test-Path -LiteralPath (Join-Path $path 'attachments\fake.txt')) 'Keep-data removed a fixture' }
     Write-Output 'PASS keep data: app folder, shortcuts and uninstall key removed; data retained'

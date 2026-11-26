@@ -87,17 +87,69 @@ pub fn refresh_paths() {
 }
 
 pub fn resolve_cli(bin: &str) -> Option<CliCommand> {
-    let found = which(bin)?;
-    if !is_script_shim(&found) {
-        if cfg!(windows) {
-            return Some(CliCommand { command: found, prefix: Vec::new() });
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let extra = EXTRA_PATHS.read().unwrap_or_else(|e| e.into_inner());
+    resolve_in(bin, &path, extra.iter().cloned(), None)
+}
+
+pub(crate) fn extra_paths() -> Vec<PathBuf> {
+    ensure_paths();
+    EXTRA_PATHS.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub(crate) fn resolve_in(
+    bin: &str,
+    path: &std::ffi::OsStr,
+    extra: impl IntoIterator<Item = PathBuf>,
+    ignored: Option<&std::path::Path>,
+) -> Option<CliCommand> {
+    let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
+    let path_dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
+    let extra_dirs: Vec<PathBuf> = extra.into_iter().collect();
+    let node_on_path = !cfg!(windows) && find_in("node", path_dirs.iter().cloned()).is_some();
+    for (on_path, dir) in path_dirs
+        .iter()
+        .cloned()
+        .map(|d| (true, d))
+        .chain(extra_dirs.iter().cloned().map(|d| (false, d)))
+    {
+        if dir.as_os_str().is_empty() {
+            continue;
         }
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let on_path = find_in(bin, std::env::split_paths(&path)).as_ref() == Some(&found);
-        let node_on_path = find_in("node", std::env::split_paths(&path)).is_some();
-        return node_script(found, on_path, node_on_path);
+        for ext in exts {
+            let candidate = dir.join(format!("{bin}{ext}"));
+            if !candidate.is_file() || ignored.is_some_and(|skip| same_file_path(&candidate, skip)) {
+                continue;
+            }
+            let resolved = if !is_script_shim(&candidate) {
+                if cfg!(windows) {
+                    Some(CliCommand { command: candidate, prefix: Vec::new() })
+                } else {
+                    node_script(candidate, on_path, node_on_path)
+                }
+            } else {
+                shim_target_in(&candidate, path_dirs.iter().chain(extra_dirs.iter()).cloned())
+            };
+            if resolved.is_some() {
+                return resolved;
+            }
+        }
     }
-    shim_target(&found)
+    None
+}
+
+fn same_file_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(windows)]
+    if a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
 }
 
 /// A `#!/usr/bin/env node` script found only in a fallback folder (nvm's `bin`) would look for
@@ -134,6 +186,12 @@ fn wants_node(script: &std::path::Path) -> bool {
 /// package ships (OpenCode's shim calls `node_modules\@opencode\cli\bin\opencode.exe`),
 /// started directly. Either way no argument passes through cmd.exe.
 pub fn shim_target(shim: &std::path::Path) -> Option<CliCommand> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let extra = EXTRA_PATHS.read().unwrap_or_else(|e| e.into_inner());
+    shim_target_in(shim, std::env::split_paths(&path).chain(extra.iter().cloned()))
+}
+
+fn shim_target_in(shim: &std::path::Path, dirs: impl IntoIterator<Item = PathBuf>) -> Option<CliCommand> {
     let text = String::from_utf8_lossy(&fs::read(shim).ok()?).into_owned();
     let Some(script) = SHIM_SCRIPT.captures(&text).and_then(|c| c.get(1)) else {
         let program = shim.parent()?.join(SHIM_PROGRAM.captures(&text)?.get(1)?.as_str());
@@ -144,7 +202,7 @@ pub fn shim_target(shim: &std::path::Path) -> Option<CliCommand> {
         return None;
     }
     // The shim's own interpreter, found the same way; never cmd.exe.
-    let node = which("node").filter(|n| !is_script_shim(n))?;
+    let node = find_in("node", dirs).filter(|n| !is_script_shim(n))?;
     Some(CliCommand { command: node, prefix: vec![path.to_string_lossy().into_owned()] })
 }
 

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Builds the project_O Windows installer (NSIS, per-user) with the `o` CLI inside.
 
@@ -144,6 +144,7 @@ function Assert-Signed {
 
 $started = Get-Date
 $signing = $null
+$graflyStage = Join-Path ([IO.Path]::GetTempPath()) ('project-o-grafly-' + [Guid]::NewGuid().ToString('N'))
 try {
     $signing = Enable-Signing
     $signTool = if ($signing) { Find-SignTool } else { $null }
@@ -152,8 +153,10 @@ try {
     Invoke-Step 'npm ci (app)' 'npm' @('ci', '--ignore-scripts') $app
     $env:PROJECT_O_LOCKED = '1'
     Invoke-Step 'release o.exe -> sidecar' 'npm' @('run', 'sidecar') $app
+    $graflyConfig = & (Join-Path $PSScriptRoot 'prepare-grafly.ps1') -StageDir $graflyStage
     # beforeBuildCommand in the installer config prepares the sidecar again; cargo makes that a no-op.
     $tauriArgs = @('run', 'tauri', '--', 'build', '--config', '../scripts/installer/tauri.installer.json')
+    $tauriArgs += @('--config', $graflyConfig)
     if ($signing) { $tauriArgs += @('--config', $signing.Config) }
     Invoke-Step 'tauri build (nsis)' 'npm' ($tauriArgs + @('--bundles', 'nsis', '--', '--locked')) $app
 
@@ -178,6 +181,9 @@ try {
     Write-Host ("==> installer: {0} ({1:N1} MB)" -f $setup.FullName, ($setup.Length / 1MB)) -ForegroundColor Green
     $setup.FullName
 } finally {
+    if (Test-Path -LiteralPath $graflyStage) {
+        Remove-Item -LiteralPath $graflyStage -Recurse -Force -ErrorAction SilentlyContinue
+    }
     if ($signing) {
         Remove-Item -LiteralPath $signing.Config -Force -ErrorAction SilentlyContinue
         if ($signing.Added) {

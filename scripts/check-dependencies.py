@@ -4,8 +4,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 from urllib.request import Request, urlopen
 from urllib.parse import quote
@@ -14,6 +16,8 @@ from urllib.parse import quote
 GLIB_PATH = "vendor/glib-0.18.5"
 GLIB_TREE = "2f7ef2019fd0cb8cb2b95f3a3a4d08b63c4ea546362eae332643a6a6de0e67bf"
 GLIB_FIXED = {"RUSTSEC-2024-0429", "GHSA-wrw7-89jp-8q8g"}
+GRAFLY_PREPARE = "scripts/prepare-grafly.ps1"
+GRAFLY_RAW = "https://raw.githubusercontent.com/chan12392/grafly/{revision}/{name}"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 LOCAL = {"o-cli", "o-core", "o-guard", "project-o", "glib-variant-regression"}
 LOCKS = ("Cargo.lock", "tests/glib-variant/Cargo.lock")
@@ -79,6 +83,19 @@ def request_json(url, body=None):
                       headers={"Content-Type": "application/json", "User-Agent": "project_O dependency check"})
     with urlopen(request, timeout=60) as response:
         return json.load(response)
+
+
+def request_text(url):
+    request = Request(url, headers={"User-Agent": "project_O dependency check"})
+    with urlopen(request, timeout=60) as response:
+        return response.read().decode("utf-8")
+
+
+def grafly_revision(prepare_script):
+    match = re.search(r"^\$revision\s*=\s*'([0-9a-f]{40})'\s*$", Path(prepare_script).read_text(encoding="utf-8"), re.MULTILINE)
+    if not match:
+        raise ValueError("prepare-grafly.ps1 must pin a 40-character Grafly commit SHA")
+    return match.group(1)
 
 
 def query_osv(packages, request=request_json):
@@ -147,37 +164,56 @@ def no_compatible_fix(item):
     return fix is False or (isinstance(fix, dict) and fix.get("isSemVerMajor") is True)
 
 
-def npm_audit(folder, run=subprocess.run):
+def npm_audit(folder, run=subprocess.run, fetch=request_text):
+    folder = Path(folder)
     command = ["cmd.exe", "/d", "/c", "npm.cmd"] if os.name == "nt" else ["npm"]
-    result = run(command + ["audit", "--json", "--ignore-scripts", "--audit-level=low",
-                            "--include=dev", "--include=optional", "--include=peer"], cwd=folder,
-                 capture_output=True, text=True, timeout=120,
-                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    bundled = folder.is_file()
+    label = "bundled-grafly" if bundled else folder.name
+    if bundled:
+        revision = grafly_revision(folder)
+        with tempfile.TemporaryDirectory(prefix="project-o-grafly-audit-") as directory:
+            stage = Path(directory)
+            for name in ("package.json", "package-lock.json"):
+                text = fetch(GRAFLY_RAW.format(revision=revision, name=name))
+                parsed = json.loads(text)
+                if not isinstance(parsed, dict) or (name == "package-lock.json" and not isinstance(parsed.get("packages"), dict)):
+                    raise ValueError(f"invalid bundled-grafly {name}")
+                (stage / name).write_text(text, encoding="utf-8")
+            result = run(command + ["audit", "--json", "--package-lock-only", "--omit=dev", "--omit=optional",
+                                    "--ignore-scripts", "--audit-level=low"], cwd=stage,
+                         capture_output=True, text=True, timeout=120,
+                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        locked = {}
+    else:
+        result = run(command + ["audit", "--json", "--ignore-scripts", "--audit-level=low",
+                                "--include=dev", "--include=optional", "--include=peer"], cwd=folder,
+                     capture_output=True, text=True, timeout=120,
+                     creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        lock = folder / "package-lock.json"
+        locked = (json.loads(lock.read_text(encoding="utf-8")).get("packages") or {}) if lock.is_file() else {}
     report = json.loads(result.stdout)
     if not isinstance(report, dict) or "error" in report:
-        raise ValueError(f"npm audit failed in {folder.name}: exit={result.returncode}, error in report")
+        raise ValueError(f"npm audit failed in {label}: exit={result.returncode}, error in report")
     count = (report.get("metadata") or {}).get("vulnerabilities", {}).get("total")
     vulnerabilities = report.get("vulnerabilities") or {}
     if type(count) is not int or not isinstance(vulnerabilities, dict):
-        raise ValueError(f"npm audit failed in {folder.name}: exit={result.returncode}, vulnerabilities={count}")
+        raise ValueError(f"npm audit failed in {label}: exit={result.returncode}, vulnerabilities={count}")
     if count and not vulnerabilities:
-        raise ValueError(f"npm audit failed in {folder.name}: {count} vulnerabilities without details")
-    lock = folder / "package-lock.json"
-    locked = (json.loads(lock.read_text(encoding="utf-8")).get("packages") or {}) if lock.is_file() else {}
+        raise ValueError(f"npm audit failed in {label}: {count} vulnerabilities without details")
     warnings, blocking = [], []
     for name, item in sorted(vulnerabilities.items()):
         if not isinstance(item, dict):
-            raise ValueError(f"npm audit failed in {folder.name}: malformed entry for {name}")
-        if no_compatible_fix(item) and dev_only_entry(locked, item):
+            raise ValueError(f"npm audit failed in {label}: malformed entry for {name}")
+        if not bundled and no_compatible_fix(item) and dev_only_entry(locked, item):
             advisories = [via["url"] for via in item.get("via") or [] if isinstance(via, dict) and via.get("url")]
             warnings.append(name)
             print(f"DEV-ONLY, NO FIX: {name} ({item.get('severity')})" + (f" {' '.join(advisories)}" if advisories else ""))
         else:
             blocking.append(f"{name} ({item.get('severity')})")
     if blocking:
-        raise ValueError(f"npm audit failed in {folder.name}: vulnerabilities={count}: {', '.join(blocking)}")
+        raise ValueError(f"npm audit failed in {label}: vulnerabilities={count}: {', '.join(blocking)}")
     if result.returncode != 0 and not warnings:
-        raise ValueError(f"npm audit failed in {folder.name}: exit={result.returncode}, vulnerabilities={count}")
+        raise ValueError(f"npm audit failed in {label}: exit={result.returncode}, vulnerabilities={count}")
     return warnings
 
 
@@ -190,6 +226,11 @@ def main(root):
             print(f"PASS npm audit: {folder.name} (production + development{note})")
         except Exception as error:
             errors.append(str(error))
+    try:
+        npm_audit(root / GRAFLY_PREPARE)
+        print("PASS npm audit: bundled-grafly (runtime lockfile)")
+    except Exception as error:
+        errors.append(str(error))
     try:
         verify_glib(root)
         verify_resolution(root)
