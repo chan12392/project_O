@@ -90,7 +90,7 @@ jobs:
           # NSIS: /D= comes last and unquoted.
           $install = Start-Process -FilePath $env:SETUP -ArgumentList "/S /D=$dir" -WindowStyle Hidden -Wait -PassThru
           Assert-That ($install.ExitCode -eq 0) "silent install failed (exit $($install.ExitCode))"
-          foreach ($name in 'project_O.exe', 'o.exe', 'o-uninstall-data.exe', 'uninstall.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_LICENSES.txt') {
+          foreach ($name in 'project_O.exe', 'o.exe', 'o-uninstall-data.exe', 'uninstall.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_LICENSES.txt', 'grafly.cmd', 'grafly/node.exe', 'grafly/dist/entry.js', 'grafly/NODE-LICENSE.txt', 'grafly/NPM-LICENSES.txt') {
             Assert-That (Test-Path -LiteralPath (Join-Path $dir $name)) "missing installed file: $name"
           }
           $entry = Get-ItemProperty -LiteralPath $uninstallKey
@@ -110,6 +110,19 @@ jobs:
           Assert-That ($null -ne $ram.enabled -and $null -ne $ram.percent) 'o ram --json is missing enabled/percent'
           $project = Join-Path $work 'project'
           New-Item -ItemType Directory -Path $project | Out-Null
+          [IO.File]::WriteAllText((Join-Path $project 'example.rs'), 'pub fn project_o_smoke(x: i32) -> i32 { x + 1 }')
+          git -C $project init --quiet
+          Assert-That ($LASTEXITCODE -eq 0) 'smoke project git init failed'
+          # Do not let an independently installed Node or Grafly satisfy this test.
+          $oldPath = $env:PATH
+          $gitDir = Split-Path -Parent (Get-Command git.exe).Source
+          try {
+            $env:PATH = "$dir;$gitDir;$env:SystemRoot\System32;$env:SystemRoot"
+            $built = Invoke-O @('graph', 'build', '--project', $project) | ConvertFrom-Json
+            Assert-That ($built.ok -eq $true) 'bundled Grafly build failed'
+            $answer = Invoke-O @('graph', 'ask', '--project', $project, 'project_o_smoke') | ConvertFrom-Json
+            Assert-That (@($answer.hits | Where-Object { $_.title -like '*project_o_smoke*' }).Count -gt 0) 'bundled Grafly could not find the fixture symbol'
+          } finally { $env:PATH = $oldPath }
           $plan = Join-Path $work 'plan.json'
           @{
             title = 'release smoke'
@@ -130,7 +143,7 @@ jobs:
           Assert-That (-not (Test-Path -LiteralPath (Join-Path $dir 'project_O.exe'))) 'app files remain after uninstall'
           Assert-That (-not (Test-Path -LiteralPath (Join-Path $dir 'o.exe'))) 'o.exe remains after uninstall'
           Assert-That (-not (Test-Path -LiteralPath $uninstallKey)) 'uninstall registry key remains'
-          Write-Host 'PASS installer smoke: install, files, o about/ram/check, uninstall'
+          Write-Host 'PASS installer smoke: install, bundled Grafly, o about/ram/check, uninstall'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: project_O-setup

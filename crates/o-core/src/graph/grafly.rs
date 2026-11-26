@@ -2,7 +2,7 @@
 use std::{io::Read, path::Path, process::{Command, ExitStatus, Stdio}, thread, time::{Duration, Instant}};
 use serde::Serialize;
 use serde_json::{json, Value};
-use crate::sys::{proc::Contained, resolve::{resolve_cli, which, CliCommand}};
+use crate::sys::{proc::Contained, resolve::{resolve_cli, CliCommand}};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Status {
@@ -11,8 +11,23 @@ pub struct Status {
     pub version: Option<String>,
 }
 
+fn bundled_cli(dir: &Path) -> Option<CliCommand> {
+    let package = dir.join("grafly");
+    let node = package.join(format!("node{}", std::env::consts::EXE_SUFFIX));
+    let script = package.join("dist/entry.js");
+    (node.is_file() && script.is_file()).then(|| CliCommand {
+        command: node,
+        prefix: vec![script.to_string_lossy().into_owned()],
+    })
+}
+
+fn cli() -> Option<CliCommand> {
+    std::env::current_exe().ok().and_then(|exe| exe.parent().and_then(bundled_cli))
+        .or_else(|| resolve_cli("grafly"))
+}
+
 fn command(args: &[&str], project: Option<&str>) -> Result<Command, String> {
-    let cli = resolve_cli("grafly").ok_or("grafly가 설치되어 있지 않습니다")?;
+    let cli = cli().ok_or("grafly가 설치되어 있지 않습니다")?;
     Ok(command_for(cli, args, project))
 }
 
@@ -71,7 +86,7 @@ pub fn status() -> Status {
 }
 
 fn status_uncached() -> Status {
-    if which("grafly").is_none() { return Status { installed: false, version: None }; }
+    if cli().is_none() { return Status { installed: false, version: None }; }
     match run(&["--version"], None, Duration::from_secs(10)) {
         Ok((true, out, _)) => Status { installed: true, version: out.lines().next().map(str::to_owned) },
         _ => Status { installed: true, version: None },
@@ -121,6 +136,20 @@ mod tests {
         assert_eq!(args, ["ask", "--json", "--read-only", "--", "a; b"]);
         assert!(command.get_envs().any(|(k, v)| k == "GRAFLY_NO_AUTO_DEEP" && v.is_some_and(|v| v == "1")));
         assert!(!command.get_envs().any(|(k, v)| k == "OPENAI_API_KEY" && v.is_none()));
+    }
+    #[test]
+    fn bundled_cli_requires_both_node_and_entry_and_uses_the_bundled_node() {
+        let dir = std::env::temp_dir().join(format!("o-grafly-bundle-{}", std::process::id()));
+        let package = dir.join("grafly");
+        std::fs::create_dir_all(package.join("dist")).unwrap();
+        let node = package.join(format!("node{}", std::env::consts::EXE_SUFFIX));
+        let entry = package.join("dist/entry.js");
+        std::fs::write(&entry, "").unwrap();
+        assert!(bundled_cli(&dir).is_none());
+        std::fs::write(&node, "").unwrap();
+        let cli = bundled_cli(&dir).unwrap();
+        assert_eq!(cli.command, node);
+        assert_eq!(cli.prefix, [entry.to_string_lossy().into_owned()]);
     }
     #[test]
     fn output_read_is_bounded() {
