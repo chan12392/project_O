@@ -18,9 +18,13 @@ foreach ($shortcut in $shortcuts) { Assert-That (-not (Test-Path -LiteralPath $s
 
 $id = [Guid]::NewGuid().ToString('N')
 $fixture = Join-Path $env:LOCALAPPDATA "project_O-uninstall-tests\$id"
-$installDir = Join-Path $env:TEMP "project_O-installer-$id\Installed app"
+# Long path: TEMP can be an 8.3 short path (GitHub runners: C:\Users\RUNNER~1\...). The shortcuts
+# record the long target, and the uninstaller removes only shortcuts whose target matches the
+# install folder as given to /D=, so a short /D= left them behind.
+$tempRoot = [IO.Path]::GetFullPath($env:TEMP)
+$installDir = Join-Path $tempRoot "project_O-installer-$id\Installed app"
 Assert-That ([IO.Path]::GetFullPath($fixture).StartsWith([IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'project_O-uninstall-tests')) + '\')) 'Fixture containment'
-Assert-That ([IO.Path]::GetFullPath($installDir).StartsWith([IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\project_O-installer-')) 'Install containment'
+Assert-That ([IO.Path]::GetFullPath($installDir).StartsWith($tempRoot.TrimEnd('\') + '\project_O-installer-')) 'Install containment'
 $data = @('project_O', 'project_O-agents', 'project_O-lead', 'local.project-o.desktop') | ForEach-Object { Join-Path $fixture "Local\$_" }
 $data += Join-Path $fixture 'Roaming\local.project-o.desktop'
 $realData = @('project_O', 'project_O-agents', 'project_O-lead', 'local.project-o.desktop') | ForEach-Object { Join-Path $env:LOCALAPPDATA $_ }
@@ -47,14 +51,14 @@ function Install-Fixture {
     foreach ($name in @('project_O.exe', 'o.exe', 'o-uninstall-data.exe', 'uninstall.exe', 'grafly.cmd', 'grafly/node.exe', 'grafly/dist/entry.js', 'grafly/NODE-LICENSE.txt', 'grafly/NPM-LICENSES.txt')) {
         Assert-That (Test-Path -LiteralPath (Join-Path $installDir $name)) "Missing installed file: $name"
     }
-    foreach ($shortcut in $shortcuts) { Assert-That (Test-Path -LiteralPath $shortcut) 'Missing shortcut' }
+    foreach ($shortcut in $shortcuts) { Assert-That (Test-Path -LiteralPath $shortcut) "Missing shortcut: $shortcut" }
     $entry = Get-ItemProperty -LiteralPath $uninstallKey
     Assert-That ($entry.UninstallString.Trim('"') -eq (Join-Path $installDir 'uninstall.exe')) 'Uninstaller registry path'
 }
 function Assert-Uninstalled {
     Assert-That (-not (Test-Path -LiteralPath $installDir)) 'App folder remains'
     Assert-That (-not (Test-Path -LiteralPath $uninstallKey)) 'Uninstall registry key remains'
-    foreach ($shortcut in $shortcuts) { Assert-That (-not (Test-Path -LiteralPath $shortcut)) 'Shortcut remains' }
+    foreach ($shortcut in $shortcuts) { Assert-That (-not (Test-Path -LiteralPath $shortcut)) "Shortcut remains: $shortcut" }
     foreach ($path in $existingRealData) { Assert-That (Test-Path -LiteralPath $path) 'Real app data was removed' }
 }
 
