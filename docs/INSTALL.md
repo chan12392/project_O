@@ -90,7 +90,7 @@ Start-Process -FilePath ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Cur
 
 ## 제거 검증 (개발자)
 
-설치 관련 PR에서는 `installer.yml`이 GitHub 러너에서 이 시험을 돌린다. 직접 돌릴 때 설치 관련 PR에서는 `installer.yml`이 GitHub 러너에서 이 시험을 돌린다(설치된 앱이 있는 PC에서는 돌리지 않는다). `pwsh scripts/test-installer.ps1 -Setup <빌드한 setup.exe>`는 앱을 열지 않고 임시 경로에 설치·제거하며 실제 데이터는 건드리지 않는다. 기존 설치가 등록돼 있으면 중단한다. `/PURGE /DATADRYRUN`은 실제 데이터 대신 `%TEMP%\project_O-purge-plan-*\plan.json`에 대상만 기록하고 앱을 제거한다.
+설치 관련 PR에서는 `installer.yml`이 GitHub 러너에서 이 시험을 돌린다. 직접 돌린다면 설치된 앱이 없는 PC에서만 돌린다. `pwsh scripts/test-installer.ps1 -Setup <빌드한 setup.exe>`는 앱을 열지 않고 임시 경로에 설치·제거하며 실제 데이터는 건드리지 않는다. 기존 설치가 등록돼 있으면 중단한다. `/PURGE /DATADRYRUN`은 실제 데이터 대신 `%TEMP%\project_O-purge-plan-*\plan.json`에 대상만 기록하고 앱을 제거한다.
 
 통합 시험의 `/PURGE /TESTDATA=<32자리 hex ID>`는 `%LOCALAPPDATA%\project_O-uninstall-tests\<ID>\Local` 및 `Roaming` 아래의 동일한 고정 이름만 삭제한다. 이 모드에서는 실제 예약 작업·설치 위치 기억 키를 삭제하지 않는다. 임의 경로나 상대 경로를 받지 않으며 일반 사용자 명령에는 넣지 않는다. 데이터 도우미는 NSIS와 함께 배포되는 `o-uninstall-data.exe`이고 단독 실행은 데이터 삭제이므로 직접 실행하지 않는다.
 
