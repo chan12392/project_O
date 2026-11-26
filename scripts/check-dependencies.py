@@ -201,10 +201,12 @@ def no_compatible_fix(item):
 
 
 def npm_finding_units(name, item, locked):
-    """One (package, advisory, node, locked version) unit per advisory and installed copy.
+    """One (package, advisory, node, locked version, role) unit per advisory and installed copy.
 
     The base comparison works on these units rather than on a whole audit entry, so a PR that
     removes one of two advisories (or one of two copies) still matches the base for the rest.
+    The role is "dev" for a copy the lockfile marks development-only and "prod" otherwise, so a
+    dev-only copy on the base does not cover the same copy turned into a production dependency.
     """
     via_keys = set()
     for via in item.get("via") or []:
@@ -216,10 +218,11 @@ def npm_finding_units(name, item, locked):
     for node in item.get("nodes") or []:
         entry = locked.get(node) if isinstance(locked, dict) else None
         version = entry.get("version") if isinstance(entry, dict) else None
-        node_versions.add((str(node), str(version or "")))
-    return frozenset((name, via, node, version)
+        role = "dev" if isinstance(entry, dict) and entry.get("dev") is True else "prod"
+        node_versions.add((str(node), str(version or ""), role))
+    return frozenset((name, via, node, version, role)
                      for via in (via_keys or {""})
-                     for node, version in (node_versions or {("", "")}))
+                     for node, version, role in (node_versions or {("", "", "prod")}))
 
 
 def npm_audit(folder, run=subprocess.run, fetch=request_text, lock_only=False, quiet=False, units_out=None):
@@ -320,6 +323,9 @@ def classify_npm_blocking(head_target, base_target, blocking, run=subprocess.run
         npm_audit(base_target, run=run, fetch=fetch, lock_only=True, quiet=True, units_out=base_units)
     except NpmAuditFailure:
         pass
+    # A production copy on the base also covers the same copy becoming dev-only; the reverse
+    # (dev on the base, production in the PR) is a new exposure.
+    base_units |= {(*unit[:4], "dev") for unit in base_units if unit[4] == "prod"}
     base_items = [entry for entry in blocking if entry["units"] <= base_units]
     new_items = [entry for entry in blocking if not entry["units"] <= base_units]
     return base_items, new_items

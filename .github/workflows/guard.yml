@@ -22,7 +22,8 @@ permissions:
 
 # Job layout (ADR-0050 rev 1):
 #   audit   - verdicts from the base branch's tools (o scan, licenses, supply chain) on the PR's
-#             files as committed. Nothing from the PR is built, installed or run on this runner.
+#             files as committed. Nothing from the PR is built, installed or run on this runner,
+#             and a PR tree with Cargo, rustup or npm project settings is refused.
 #   linux   - the PR's own Linux tests, clippy and UI checks, on a separate runner.
 #   policy  - the required check: passes only when both audit and linux passed, so an advisory
 #             never skips the Linux tests and a test run never touches the supply-chain verdict.
@@ -48,8 +49,8 @@ jobs:
           cargo build --locked -p o-cli --target-dir "$RUNNER_TEMP/project-o-policy"
           mkdir -p "$RUNNER_TEMP/project-o-license/scripts" "$RUNNER_TEMP/project-o-license/app"
           cp scripts/check-licenses.mjs "$RUNNER_TEMP/project-o-license/scripts/"
-          # The supply-chain checker comes only from the base. A base without one is handled
-          # explicitly in the verdict step below, never by silently running the PR's copy.
+          # The supply-chain checker comes only from the base. A base without one fails the
+          # verdict step below; the PR's copy is never run.
           if test -f scripts/check-dependencies.py; then
             cp scripts/check-dependencies.py "$RUNNER_TEMP/project-o-dependencies.py"
           fi
@@ -73,48 +74,35 @@ jobs:
           cp app/package-lock.json "$RUNNER_TEMP/project-o-license/app/"
           cp THIRD_PARTY_LICENSES.txt "$RUNNER_TEMP/project-o-license/"
           node "$RUNNER_TEMP/project-o-license/scripts/check-licenses.mjs"
+      # The checker runs cargo metadata and npm audit in this tree, and those read project
+      # settings from the working folder: .cargo/config(.toml) (rustc, wrappers, source
+      # replacement), rust-toolchain(.toml) (a custom toolchain path) and .npmrc (registry,
+      # scripts). The repository has none, so none is accepted anywhere in the tree. The verdict
+      # then reads only the committed manifests and lockfiles plus the runner's own user-level
+      # settings, which the PR cannot write: nothing from the PR runs on this runner.
+      - name: 공급망 판정 전 프로젝트 설정 파일 거부
+        if: ${{ !cancelled() }}
+        run: |
+          found=$(git ls-files | grep -E '(^|/)(\.cargo/|\.npmrc$|rust-toolchain(\.toml)?$)' || true)
+          if [ -n "$found" ]; then
+            echo "::error::공급망 판정은 PR 트리의 Cargo·rustup·npm 프로젝트 설정을 받지 않습니다. 빼거나 ADR로 허용 규칙을 정합니다: $(echo $found)"
+            exit 1
+          fi
       - name: npm·Rust 공급망 판정 (통합 PR은 신규 경보·무결성 차단, 승격·릴리스는 전체 차단)
         if: ${{ !cancelled() }}
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
-          HEAD_REF: ${{ github.head_ref }}
-          # The checker runs cargo metadata and npm audit in the PR's tree. These override the
-          # PR-controllable settings that could run a program or redirect the advisory source:
-          # rust-toolchain.toml (a custom toolchain path), .cargo/config.toml (rustc and its
-          # wrappers) and .npmrc (registry, scripts).
-          RUSTUP_TOOLCHAIN: stable
-          RUSTC: rustc
-          CARGO_BUILD_RUSTC: rustc
-          RUSTC_WRAPPER: ""
-          RUSTC_WORKSPACE_WRAPPER: ""
-          CARGO_BUILD_RUSTC_WRAPPER: ""
-          CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER: ""
-          npm_config_registry: https://registry.npmjs.org/
-          npm_config_ignore_scripts: "true"
         run: |
           base="$RUNNER_TEMP/project-o-base-deps"
           checker="$RUNNER_TEMP/project-o-dependencies.py"
           if ! test -f "$checker"; then
-            # Bootstrap: a base that predates ADR-0050 has no checker. Only a promotion PR whose
-            # head is itself a protected branch (code that already went through review and these
-            # checks there) may run its own checker, and then in full strict mode.
-            case "$EVENT_NAME:$HEAD_REF" in
-              pull_request:test_2 | pull_request:test_1 | pull_request:test_1_hotfix | pull_request:main_hotfix)
-                if ! test -f scripts/check-dependencies.py; then
-                  echo "::error::공급망 검사기가 기준($BASE_REF)과 head($HEAD_REF) 어디에도 없습니다."
-                  exit 1
-                fi
-                echo "::warning::BOOTSTRAP: 기준 브랜치($BASE_REF)에 공급망 검사기가 없어, 보호 브랜치 $HEAD_REF 의 검사기로 전체 엄격 검사를 합니다."
-                echo "- 공급망 판정: BOOTSTRAP ($HEAD_REF 검사기, 전체 엄격)" >> "$GITHUB_STEP_SUMMARY"
-                python scripts/check-dependencies.py "$GITHUB_WORKSPACE"
-                exit $?
-                ;;
-              *)
-                echo "::error::기준 브랜치($BASE_REF)에 신뢰된 공급망 검사기(scripts/check-dependencies.py)가 없습니다. PR의 검사기로 대신 판정하지 않습니다. 대표가 확인 후 처리합니다."
-                exit 1
-                ;;
-            esac
+            # The checker comes only from the base, never from the PR or its head branch. A base
+            # that predates ADR-0050 (test_1, test_1_hotfix, main, main_hotfix on 2026-11-26)
+            # fails here; the owner merges that one promotion PR per branch with the admin
+            # bypass, after which the base carries the checker.
+            echo "::error::기준 브랜치($BASE_REF)에 신뢰된 공급망 검사기(scripts/check-dependencies.py)가 없습니다. PR의 검사기로 대신 판정하지 않습니다. 검사기를 처음 들여오는 승격 PR이면 대표가 linux·windows 결과를 확인하고 관리자 권한으로 병합합니다(ADR-0050 개정 1)."
+            exit 1
           fi
           if ! grep -q -- '--allow-base-advisories' "$checker"; then
             # The base checker predates the base/PR comparison (it reads only its first
@@ -178,10 +166,12 @@ jobs:
       - name: 공급망 검사기 단위 테스트
         run: npm run test:dependencies
 
-  # The required check. It runs after both jobs, whatever they did, and passes only when both
-  # passed: a skipped, failed or cancelled job is never reported as a passing policy.
+  # The required check. It runs nothing from the PR, so it is always evaluated: for a fork PR, a
+  # cancelled run and a failure alike. GitHub counts a skipped required check as satisfied, so
+  # this job must never be skipped itself. It passes only when audit and linux both succeeded;
+  # skipped (a fork PR), cancelled or failed is a failing policy.
   policy:
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ always() }}
     needs: [audit, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 5

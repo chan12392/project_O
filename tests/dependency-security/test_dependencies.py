@@ -270,9 +270,11 @@ class DependencyCheck(unittest.TestCase):
         ghsa_b = {"source": 2, "url": "https://github.com/advisories/GHSA-bbbb"}
         ghsa_c = {"source": 3, "url": "https://github.com/advisories/GHSA-cccc"}
 
-        def entry(name, via, nodes):
+        dev_lock = {**lock, "node_modules/z": {"version": "3.0.0", "dev": True}}
+
+        def entry(name, via, nodes, locked=dev_lock):
             item = {"name": name, "severity": "high", "via": via, "nodes": nodes, "fixAvailable": True}
-            return {"units": CHECK.npm_finding_units(name, item, lock), "label": f"{name} (high)", "name": name,
+            return {"units": CHECK.npm_finding_units(name, item, locked), "label": f"{name} (high)", "name": name,
                     "severity": "high", "advisories": [v["url"] for v in via]}
 
         base_report = {"metadata": {"vulnerabilities": {"total": 2}}, "vulnerabilities": {
@@ -285,8 +287,7 @@ class DependencyCheck(unittest.TestCase):
             base_dir, head_dir = Path(directory) / "base", Path(directory) / "head"
             base_dir.mkdir()
             head_dir.mkdir()
-            base_lock = {"packages": {**lock, "node_modules/z": {"version": "3.0.0", "dev": True}}}
-            (base_dir / "package-lock.json").write_text(json.dumps(base_lock), encoding="utf-8")
+            (base_dir / "package-lock.json").write_text(json.dumps({"packages": dev_lock}), encoding="utf-8")
             (head_dir / "package-lock.json").write_text(json.dumps({"packages": lock}), encoding="utf-8")
             run = lambda cmd, **kwargs: CompletedProcess(cmd, 1, json.dumps(base_report), "")
 
@@ -298,6 +299,25 @@ class DependencyCheck(unittest.TestCase):
             base_items, new_items = CHECK.classify_npm_blocking(head_dir, base_dir, blocking, run=run)
             self.assertEqual([i["units"] for i in base_items], [blocking[0]["units"], blocking[1]["units"]])
             self.assertEqual(new_items, [blocking[2]])
+
+            # The base's dev-only z turned into a production dependency is a new exposure, even
+            # with the same advisory, copy and version.
+            promoted = entry("z", [ghsa_c], ["node_modules/z"], locked=lock)
+            base_items, new_items = CHECK.classify_npm_blocking(head_dir, base_dir, [promoted], run=run)
+            self.assertEqual(base_items, [])
+            self.assertEqual(new_items, [promoted])
+            self.assertIn(("z", "https://github.com/advisories/GHSA-cccc", "node_modules/z", "3.0.0", "prod"),
+                          promoted["units"])
+
+            # The other way round, a base production copy becoming dev-only, is not new.
+            demoted_base = {"packages": {**lock, "node_modules/z": {"version": "3.0.0"}}}
+            (base_dir / "package-lock.json").write_text(json.dumps(demoted_base), encoding="utf-8")
+            (head_dir / "package-lock.json").write_text(json.dumps({"packages": dev_lock}), encoding="utf-8")
+            demoted = entry("z", [ghsa_c], ["node_modules/z"])
+            base_items, new_items = CHECK.classify_npm_blocking(head_dir, base_dir, [demoted], run=run)
+            self.assertEqual(base_items, [demoted])
+            self.assertEqual(new_items, [])
+            (base_dir / "package-lock.json").write_text(json.dumps({"packages": dev_lock}), encoding="utf-8")
 
             # The same advisory on a different locked version is new.
             (head_dir / "package-lock.json").write_text(
@@ -374,7 +394,7 @@ class DependencyCheck(unittest.TestCase):
             sha2 = "b" * 40
             base_script.write_text(f"$revision = '{sha1}'\n", encoding="utf-8")
             head_script.write_text(f"$revision = '{sha1}'\n", encoding="utf-8")
-            sample = [{"units": frozenset({("pkg", "GHSA-1", "node_modules/pkg", "1.0.0")}), "label": "pkg (high)", "name": "pkg", "severity": "high", "advisories": []}]
+            sample = [{"units": frozenset({("pkg", "GHSA-1", "node_modules/pkg", "1.0.0", "prod")}), "label": "pkg (high)", "name": "pkg", "severity": "high", "advisories": []}]
 
             # Same revision -> pre-existing without refetching.
             base_items, new_items = CHECK.classify_npm_blocking(
