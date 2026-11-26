@@ -198,18 +198,7 @@ mod tests {
         assert!(parse(ProviderId::Claude, "{\"models\":[]}").is_empty());
     }
 
-    /// A test folder removed when the test ends, also on failure. Links inside are removed, not followed.
-    struct Scratch(std::path::PathBuf);
-    impl Scratch {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("o-model-{name}-{}", crate::run::store::new_run_id(chrono::Utc::now())));
-            fs::create_dir_all(&dir).unwrap();
-            Scratch(dir)
-        }
-    }
-    impl Drop for Scratch {
-        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-    }
+    use crate::scratch::Scratch;
 
     /// Skipped without starting any OpenCode process: the status checks would have replaced
     /// `unavailable_reason` ("CLI 미설치", "로그인 상태 미확인" or none), so the skip text there shows they never ran.
@@ -225,8 +214,8 @@ mod tests {
     /// with no cache, a forced refresh, either profile, and the reason reaches the lead's prompt.
     #[test]
     fn opencode_lookup_skips_projects_with_their_own_config() {
-        let scratch = Scratch::new("opencode");
-        let dir = &scratch.0;
+        let scratch = Scratch::new("o-model-opencode");
+        let dir = scratch.path();
         let (home, profile) = (dir.join("home"), dir.join("profile"));
         let (json, jsonc, plugin) = (dir.join("json"), dir.join("jsonc"), dir.join("plugin-project"));
         let plugins = plugin.join(".opencode").join("plugins");
@@ -253,8 +242,8 @@ mod tests {
     /// models it holds stay, marked stale, with the time they were last checked.
     #[test]
     fn opencode_lookup_skip_keeps_cached_models_without_a_lookup() {
-        let scratch = Scratch::new("opencode-cache");
-        let dir = &scratch.0;
+        let scratch = Scratch::new("o-model-opencode-cache");
+        let dir = scratch.path();
         let (home, profile, project) = (dir.join("home"), dir.join("profile"), dir.join("project"));
         fs::create_dir_all(project.join("child")).unwrap();
         fs::write(project.join("opencode.json"), "{}").unwrap();
@@ -278,8 +267,8 @@ mod tests {
     /// Windows) at its target too: OpenCode would start in the same folder and search its parents.
     #[test]
     fn opencode_lookup_checks_the_resolved_folder() {
-        let scratch = Scratch::new("opencode-link");
-        let dir = &scratch.0;
+        let scratch = Scratch::new("o-model-opencode-link");
+        let dir = scratch.path();
         let target = dir.join("configured").join("real");
         let elsewhere = dir.join("elsewhere");
         fs::create_dir_all(&target).unwrap();
@@ -301,8 +290,8 @@ mod tests {
 
     #[test]
     fn cache_separates_profiles_and_projects_and_marks_old_metadata() {
-        let scratch = Scratch::new("cache");
-        let dir = scratch.0.clone();
+        let scratch = Scratch::new("o-model-cache");
+        let dir = scratch.path().to_path_buf();
         let profile = dir.join("profile-a");
         let cwd = dir.join("project-a");
         let path = cache_path(&dir, ProviderId::Claude, Some(&profile), &cwd);

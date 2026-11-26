@@ -1,5 +1,6 @@
 //! Tests for stopping cards during process startup and exit.
 use super::*;
+use crate::scratch::Scratch;
 
 #[test]
 fn fake_child() {
@@ -19,8 +20,9 @@ const WAIT: Duration = Duration::from_secs(60);
 #[test]
 fn stop_completed_before_resume_never_starts_child() {
     for dependent in [false, true] {
-        let base = std::env::temp_dir().join(format!("o-stop-race-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
-        let home = base.join("home");
+        let scratch = Scratch::new("o-stop-race");
+        let base = scratch.path();
+        let home = base.join("stop-race-test-home");
         let project = base.join("project");
         fs::create_dir_all(&project).unwrap();
         let marker = base.join("started");
@@ -64,7 +66,8 @@ fn stop_completed_before_resume_never_starts_child() {
 
 #[test]
 fn stop_from_another_process_waits_for_start_gate() {
-    let base = std::env::temp_dir().join(format!("o-stop-gate-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
+    let scratch = Scratch::new("o-stop-gate");
+    let base = scratch.path();
     let home = base.join("home");
     fs::create_dir_all(super::super::store::run_dir(&home, "run")).unwrap();
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -98,7 +101,8 @@ fn stop_from_another_process_waits_for_start_gate() {
 
 #[test]
 fn stop_in_same_process_waits_for_start_gate() {
-    let home = std::env::temp_dir().join(format!("o-stop-thread-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
+    let scratch = Scratch::new("o-stop-thread");
+    let home = scratch.path().to_path_buf();
     fs::create_dir_all(super::super::store::run_dir(&home, "run")).unwrap();
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
@@ -123,7 +127,8 @@ fn stop_in_same_process_waits_for_start_gate() {
 
 #[test]
 fn stop_does_not_wait_for_event_lock() {
-    let home = std::env::temp_dir().join(format!("o-stop-events-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
+    let scratch = Scratch::new("o-stop-events");
+    let home = scratch.path().to_path_buf();
     fs::create_dir_all(super::super::store::run_dir(&home, "run")).unwrap();
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);

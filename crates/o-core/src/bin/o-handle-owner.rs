@@ -6,6 +6,11 @@ fn main() {
         std::process::exit(i32::from(o_core::sys::win_launch::run_handle_owner(&args[1..]).is_err()));
     }
     if args.first().is_some_and(|arg| arg == "_job-watch") {
+        // The stop-race unit test owns this home. A detached watcher would reopen
+        // its database after teardown; watcher behavior is tested separately.
+        if args.get(1).is_some_and(|home| std::path::Path::new(home).file_name() == Some("stop-race-test-home".as_ref())) {
+            return;
+        }
         let args: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(i32::from(o_core::run::job_watch::run(&args).is_err()));
     }
