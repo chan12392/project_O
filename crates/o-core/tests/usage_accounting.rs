@@ -68,7 +68,9 @@ fn interrupted_journal_append_preserves_the_baseline_and_allows_retries() {
         if tail.is_empty() {
             let mut bytes = fs::read(&path).unwrap();
             assert_eq!(bytes.pop(), Some(b'\n'));
-            fs::write(&path, bytes).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(accounting::read_journal(&home).unwrap(), std::slice::from_ref(&one));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
         } else {
             fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(tail).unwrap();
         }

@@ -5,6 +5,7 @@ use o_core::{run::{events::{CardStatus, OEvent}, plan::{Card, Plan, ProviderId},
 use serde_json::json;
 
 fn main() {
+    use FollowupScenario::*;
     #[cfg(windows)]
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--o-handle-owner") {
         let args = std::env::args_os().skip(2).collect::<Vec<_>>();
@@ -64,23 +65,27 @@ fn main() {
     }
     for provider in ["claude", "codex"] { assert!(o_core::sys::resolve::resolve_cli(provider).unwrap().command.starts_with(&bin)); }
     match args.as_slice() {
-        [case] if case == "before-switch" => return queued_followup(&base, true, false),
-        [case] if case == "after-switch" => return queued_followup(&base, false, false),
+        [case] if case == "before-switch" => return queued_followup(&base, BeforeExpired),
+        [case] if case == "after-switch" => return queued_followup(&base, AfterSwitch),
         _ => {}
     }
-    queued_followup(&base, false, false);
-    queued_followup(&base, true, false);
-    queued_followup(&base, true, true);
+    for scenario in [AfterSwitch, BeforeExpired, BeforeActive, TargetBlocked] {
+        queued_followup(&base, scenario);
+    }
     for isolated in [false, true] { exercise(&base, isolated, "success"); }
     for scenario in ["off", "late-off", "target-quota", "invalid-model", "unsafe-tool"] { exercise(&base, false, scenario); }
     for preblocked in [false, true] { lead_fallback(&base, preblocked); }
-    println!("fallback runner: 7 card, 2 lead and 3 follow-up scenarios passed without provider calls");
+    println!("fallback runner: 7 card, 2 lead and 4 follow-up scenarios passed without provider calls");
 }
 
-fn queued_followup(base: &Path, queued_before_switch: bool, target_blocked: bool) {
+#[derive(Debug, PartialEq)]
+enum FollowupScenario { AfterSwitch, BeforeExpired, BeforeActive, TargetBlocked }
+
+fn queued_followup(base: &Path, scenario: FollowupScenario) {
     use o_core::run::{followup, input::RunInput};
     use o_core::usage::fallback::Target;
-    let dir = base.join(format!("queued-followup-{queued_before_switch}-{target_blocked}"));
+    use FollowupScenario::*;
+    let dir = base.join(format!("queued-followup-{scenario:?}"));
     let home = dir.join("state");
     let project = dir.join("project");
     let workspace = dir.join("state-worktrees/source/1/continued-workspace");
@@ -99,7 +104,7 @@ fn queued_followup(base: &Path, queued_before_switch: bool, target_blocked: bool
         emit(OEvent::CardFallback { at: at.clone(), card_id: "a".into(), from: ProviderId::Claude, from_model: Some("source-model".into()), target: Target { provider: ProviderId::Codex, model: "target-model".into() }, reason: "fixture quota".into() });
         emit(OEvent::CardSession { at: at.clone(), card_id: "a".into(), session_id: "target-session".into() });
     };
-    if !queued_before_switch {
+    if scenario == AfterSwitch {
         switch();
         store::set_cooldown(&home, ProviderId::Claude, "", chrono::Utc::now()).unwrap();
     }
@@ -109,17 +114,18 @@ fn queued_followup(base: &Path, queued_before_switch: bool, target_blocked: bool
         Ok(())
     }).unwrap();
     let input = captured.into_inner().unwrap().unwrap();
-    if queued_before_switch {
+    if scenario != AfterSwitch {
         assert_eq!(input.plan().cards[0].provider, ProviderId::Claude);
         switch();
-        let expired = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
-        store::set_cooldown(&home, ProviderId::Claude, &expired, chrono::Utc::now()).unwrap();
+        let now = chrono::Utc::now();
+        let until = if scenario == BeforeActive { now + chrono::Duration::hours(1) } else { now - chrono::Duration::hours(1) };
+        store::set_cooldown(&home, ProviderId::Claude, &until.to_rfc3339(), now).unwrap();
     } else {
         assert_eq!(input.plan().cards[0].provider, ProviderId::Codex);
         assert_eq!(input.plan().cards[0].model.as_deref(), Some("target-model"));
     }
     emit(OEvent::CardEnd { at, card_id: "a".into(), status: CardStatus::Done, result: None, exit_code: Some(0) });
-    if target_blocked {
+    if scenario == TargetBlocked {
         store::set_cooldown(&home, ProviderId::Codex, "", chrono::Utc::now()).unwrap();
         assert!(runner::run_detached(&input).unwrap_err().contains("codex"));
         let events = store::read_events(&home, &run);
@@ -135,6 +141,18 @@ fn queued_followup(base: &Path, queued_before_switch: bool, target_blocked: bool
     assert_eq!(next.session.as_deref(), Some("target-session"));
     assert_eq!(next.workspace, Path::new(&store::resolved_path(&workspace.to_string_lossy())));
     assert_eq!(store::read_plan(&home, "source").unwrap(), original);
+
+    if scenario == BeforeExpired {
+        let mut events = store::read_events(&home, &run);
+        let inherited = events.iter_mut().find_map(|event| match event {
+            OEvent::CardFallback { target, .. } => Some(target),
+            _ => None,
+        }).unwrap();
+        inherited.model = "other-target-model".into();
+        let history: String = events.iter().map(|event| format!("{}\n", serde_json::to_string(event).unwrap())).collect();
+        fs::write(store::run_dir(&home, &run).join("events.jsonl"), history).unwrap();
+        assert_eq!(followup::target(&home, &run, "a").unwrap_err(), "기존 후속 작업 정보가 바뀌었습니다");
+    }
 }
 
 fn git(project: &Path, args: &[&str]) {
