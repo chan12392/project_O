@@ -71,8 +71,10 @@ $plan = Join-Path $work 'plan.json'
         @{ id = 'b'; provider = 'codex'; effort = 'low'; task = 'Create world.txt containing hi.'; resources = @(@{ kind = 'project-path'; key = 'world.txt'; mode = 'write' }) }
     )
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $plan -Encoding utf8
-# Policy check only: nothing is dispatched.
-Invoke-O @('check', $plan) | Out-Null
+# Policy check only: nothing is dispatched. `--profile own`: on the default project_O profile a
+# Codex card needs the one-time sandbox check first (profile-not-ready, ADR-0040 amendment 1),
+# which takes a logged-in Codex and a model call, so a fresh runner can never pass it.
+Invoke-O @('check', '--profile', 'own', $plan) | Out-Null
 
 $uninstall = Start-Process -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
 Assert-That ($uninstall.ExitCode -eq 0) "silent uninstall failed (exit $($uninstall.ExitCode))"
