@@ -252,11 +252,17 @@ fn completed_cards_today_do_not_prevent_a_new_plan() {
         record_start(&home, "finished", &format!("c{i}"), ProviderId::Codex, now).unwrap();
     }
     assert_eq!(started_on(&home, now).unwrap(), 75);
-    let mut context = policy_context(&home, now).unwrap();
-    context.project_exists = Box::new(|_| true);
-    let checked = check_plan(&plan(vec![code_card()]), &context);
+    // A real folder, not PROJECT: the context's mirror probe runs git at the nearest existing
+    // folder, and on Linux `C:/work/demo` is relative, so it climbs to the test's working
+    // directory, which is a test_2 mirror on CI.
+    let project = std::env::temp_dir().join(format!("o-policy-project-{}-{}", std::process::id(), now.timestamp_nanos_opt().unwrap()));
+    std::fs::create_dir_all(&project).unwrap();
+    let context = policy_context(&home, now).unwrap();
+    let new_plan = json!({ "title": "랜딩 개편", "project": project.to_string_lossy(), "cards": [code_card()] });
+    let checked = check_plan(&new_plan, &context);
     assert!(checked.plan.is_some(), "{:?}", checked.violations);
     std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(project).unwrap();
 }
 
 #[test]
