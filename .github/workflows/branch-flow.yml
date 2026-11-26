@@ -1,8 +1,11 @@
 name: branch-flow
 
-# pull_request_target: the job runs this file as it is on the PR's base branch, so a PR cannot
-# rewrite its own check (ADR-0043). It never checks out or runs the PR's code; it reads the
-# event and the PR's file list only.
+# pull_request_target: GitHub Actions always loads this workflow from the repository's default
+# branch (main), regardless of the PR's base branch, so a PR cannot rewrite its own check
+# (ADR-0043 rev 1). Changes here take effect after reaching main, and public repositories require
+# an Actions event policy allowing pull_request_target for this workflow once GitHub's default
+# block takes effect (2026-12-02). It never checks out or runs the PR's code; it reads the event
+# and the PR's file list only.
 permissions: {}
 
 on:
