@@ -5,6 +5,7 @@ project_O 데스크톱 앱(`project_O.exe`)과 `o` CLI(`o.exe`)를 설치 파일
 ## 설치 파일 받기
 
 - **GitHub 프리릴리스**: `test_1`에 push될 때마다 `.github/workflows/release.yml`이 같은 커밋에서 전체 검사(Linux·Windows, `guard.yml`)를 다시 돌린다. 이어 설치 파일을 만들고 연기 시험(조용한 설치 → `o.exe` 확인 → 조용한 제거)을 거친다. 모두 통과해야 `test_1-<yyyyMMdd>-<커밋 7자리>` 태그의 프리릴리스로 올린다(ADR-0038). 저장소의 Releases에서 `project_O_<버전>_x64-setup.exe`를 받는다. 같은 파일이 워크플로 실행의 아티팩트(`project_O-setup`)로도 남는다.
+- **설치 시험만(게시 없음)**: 설치 파일의 입력을 바꾼 PR에서 `.github/workflows/installer.yml`이 GitHub의 Windows 러너에서 같은 빌드와 연기 시험, 제거·데이터 정리 시험(`scripts/test-installer.ps1`)을 돌린다. 서명·증명·게시를 하지 않고 설치 파일도 올리지 않는다. 설치된 앱이 있는 PC에서 시험 설치를 하지 않아도 된다(ADR-0038 개정 1).
 - **직접 빌드**: Rust(stable)와 Node 22.18 이상이 있는 Windows에서
 
   ```powershell
@@ -89,7 +90,7 @@ Start-Process -FilePath ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Cur
 
 ## 제거 검증 (개발자)
 
-`pwsh scripts/test-installer.ps1 -Setup <빌드한 setup.exe>`는 앱을 열지 않고 임시 경로에 설치·제거하며 실제 데이터는 건드리지 않는다. 기존 설치가 등록돼 있으면 중단한다. `/PURGE /DATADRYRUN`은 실제 데이터 대신 `%TEMP%\project_O-purge-plan-*\plan.json`에 대상만 기록하고 앱을 제거한다.
+설치 관련 PR에서는 `installer.yml`이 GitHub 러너에서 이 시험을 돌린다. 직접 돌릴 때 설치 관련 PR에서는 `installer.yml`이 GitHub 러너에서 이 시험을 돌린다(설치된 앱이 있는 PC에서는 돌리지 않는다). `pwsh scripts/test-installer.ps1 -Setup <빌드한 setup.exe>`는 앱을 열지 않고 임시 경로에 설치·제거하며 실제 데이터는 건드리지 않는다. 기존 설치가 등록돼 있으면 중단한다. `/PURGE /DATADRYRUN`은 실제 데이터 대신 `%TEMP%\project_O-purge-plan-*\plan.json`에 대상만 기록하고 앱을 제거한다.
 
 통합 시험의 `/PURGE /TESTDATA=<32자리 hex ID>`는 `%LOCALAPPDATA%\project_O-uninstall-tests\<ID>\Local` 및 `Roaming` 아래의 동일한 고정 이름만 삭제한다. 이 모드에서는 실제 예약 작업·설치 위치 기억 키를 삭제하지 않는다. 임의 경로나 상대 경로를 받지 않으며 일반 사용자 명령에는 넣지 않는다. 데이터 도우미는 NSIS와 함께 배포되는 `o-uninstall-data.exe`이고 단독 실행은 데이터 삭제이므로 직접 실행하지 않는다.
 
@@ -117,6 +118,7 @@ Start-Process -FilePath ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Cur
 | 설치 위치 기억 | `HKCU\Software\Project O\project_O`의 기본값. 다음 설치가 이 폴더를 쓴다. 일반 제거는 남기고 "앱 데이터 삭제"를 고를 때만 지운다 |
 | 상태 폴더 | `%LOCALAPPDATA%\project_O`(`store::default_home()`), `%LOCALAPPDATA%\project_O-agents`(깨끗한 에이전트), `%LOCALAPPDATA%\project_O-lead`(총괄 첨부·계획), `%LOCALAPPDATA%\project_O-term`(터미널 카드), `%LOCALAPPDATA%\local.project-o.desktop`(WebView2, 식별자 이름) |
 | 릴리스 | `.github/workflows/release.yml`: `test_1` push·`test_1`에서의 수동 실행(다른 ref에서 실행하면 job이 건너뛰어 아무것도 게시하지 않음) → `guard.yml` 전체 검사 → 빌드(서명 비밀이 있으면 서명) → 설치 연기 시험 → 빌드 증명(`actions/attest-build-provenance`) → 태그 `test_1-<yyyyMMdd(UTC)>-<sha7>` 프리릴리스, 첨부 `project_O_<앱 버전>_x64-setup.exe`, 아티팩트 `project_O-setup`. 같은 날 같은 커밋을 다시 돌리면 파일만 바꾼다 |
+| 설치 시험(PR) | `.github/workflows/installer.yml`: 설치 관련 경로를 바꾼 PR과 수동 실행 → 서명 없는 빌드 → `scripts/installer/smoke-test.ps1`(릴리스와 같은 연기 시험) → `scripts/test-installer.ps1`. 읽기 전용 토큰, 비밀·환경·게시·증명 없음 |
 | 버전 | 앱 버전은 `app/src-tauri/Cargo.toml`의 `version`(현재 0.3.0)과 `app/package.json`. 크레이트는 워크스페이스 버전을 따른다 |
 
 ## 문제 알리기
