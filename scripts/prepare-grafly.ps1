@@ -4,8 +4,10 @@ param([string]$StageDir)
 
 $ErrorActionPreference = 'Stop'
 $revision = 'a4c0349dc3138577da6bd95c2fcc8f42baf64f02'
+$srcTauri = Join-Path (Split-Path -Parent $PSScriptRoot) 'app/src-tauri'
 $ownsStage = [string]::IsNullOrWhiteSpace($StageDir)
-$stage = if ($ownsStage) { Join-Path ([IO.Path]::GetTempPath()) ('project-o-grafly-' + [Guid]::NewGuid().ToString('N')) } else { $StageDir }
+# Default: the gitignored target folder, on the repository's drive (see ConvertTo-ResourceKey).
+$stage = if ($ownsStage) { Join-Path (Split-Path -Parent $PSScriptRoot) ('target/grafly-stage-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)) } else { [IO.Path]::GetFullPath($StageDir) }
 $source = Join-Path $stage 'source'
 $bundle = Join-Path $stage 'bundle/grafly'
 $node = (Get-Command node.exe -ErrorAction Stop).Source
@@ -67,9 +69,17 @@ try {
 @echo off
 "%~dp0grafly\node.exe" "%~dp0grafly\dist\entry.js" %*
 '@ | Set-Content -LiteralPath $shim -Encoding ascii
+    # Tauri resolves resource keys against app/src-tauri and drops the drive letter of an absolute
+    # key (C:/x became /x on the current drive, which broke builds of a repository on another drive
+    # than TEMP), so the keys are relative paths.
+    function ConvertTo-ResourceKey([string]$Path) {
+        $relative = [IO.Path]::GetRelativePath($srcTauri, $Path)
+        if ([IO.Path]::IsPathRooted($relative)) { throw "The Grafly stage must be on the repository's drive: $Path" }
+        $relative.Replace('\', '/')
+    }
     $resources = [ordered]@{}
-    $resources[($bundle.Replace('\', '/') + '/')] = 'grafly/'
-    $resources[$shim.Replace('\', '/')] = 'grafly.cmd'
+    $resources[((ConvertTo-ResourceKey $bundle) + '/')] = 'grafly/'
+    $resources[(ConvertTo-ResourceKey $shim)] = 'grafly.cmd'
     $config = Join-Path $stage 'grafly.tauri.json'
     [IO.File]::WriteAllText($config, (@{ bundle = @{ resources = $resources } } | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
     Write-Output $config
