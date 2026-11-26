@@ -84,13 +84,14 @@
   - 앱에서 카드 기록의 PR 옆 "에이전트 검토 요청" 버튼(`CardTranscript.tsx`)과 프로젝트 작업 대시보드의 "사람이 올린 PR 검토 맡기기" 입력 폼(`WorkDashboard.tsx`)을 제공한다.
 - **팀 대화·질문·승인 경계**: `crates/o-core/src/run/{team,team_command,msg_relay}.rs`, `o msg`가 질문(`--question`), 사람 전용 승인 요청(`--approval`), 확인(`ack`), 대기(`wait`), 취소(`cancel`)와 Codex 카드 우편함 중계를 지원한다([ADR-0026](decisions/0026-durable-team-messages.md), [ADR-0028](decisions/0028-team-question-references.md), [ADR-0043](decisions/0043-audit-2026-11-11-boundaries.md)).
 - **GitHub 이슈·로컬 발견 연결**: `crates/o-core/src/issues.rs`, `crates/o-cli/src/commands/issues.rs`, `app/src/features/work/IssuesPanel.tsx`에서 `o issues search|record|list|classify|resolve|reopen`으로 GitHub 이슈를 조회하고 로컬 `issues.db`에 발견을 추적한다([ADR-0027](decisions/0027-issue-findings.md), GitHub 쓰기 없음).
-- **브랜치·병합 보호 체계**: 에이전트 훅(`crates/o-guard/src/hook.rs`), git 훅(`.githooks/`, `crates/o-guard/src/scan.rs`), CI(`.github/workflows/{guard,branch-flow,merge-guard}.yml`)와 5개 보호 브랜치(`test_2`, `test_1_hotfix`, `test_1`, `main_hotfix`, `main`)의 GitHub 규칙 집합이 적용돼 있다([ADR-0012](decisions/0012-remove-approval-waits.md), [ADR-0021](decisions/0021-test1-hotfix-branch.md), [ADR-0031](decisions/0031-test1-approval-and-main-hotfix.md), [ADR-0038](decisions/0038-ci-release-gate-and-signing.md), [ADR-0046](decisions/0046-security-remediation.md)). PR 교차 검토는 선택 사항이다([ADR-0012](decisions/0012-remove-approval-waits.md)).
+- **브랜치·병합 보호 체계**: 에이전트 훅(`crates/o-guard/src/hook.rs`), git 훅(`.githooks/`, `crates/o-guard/src/scan.rs`), CI(`.github/workflows/{guard,branch-flow,merge-guard}.yml`)와 5개 보호 브랜치(`test_2`, `test_1_hotfix`, `test_1`, `main_hotfix`, `main`)의 GitHub 규칙 집합이 적용돼 있다([ADR-0012](decisions/0012-remove-approval-waits.md), [ADR-0021](decisions/0021-test1-hotfix-branch.md), [ADR-0031](decisions/0031-test1-approval-and-main-hotfix.md), [ADR-0038](decisions/0038-ci-release-gate-and-signing.md), [ADR-0046](decisions/0046-security-remediation.md)). PR 교차 검토는 선택 사항이다([ADR-0012](decisions/0012-remove-approval-waits.md)). 2026-11-26에 GitHub API로 조회한 규칙 집합 4개(5개 브랜치)는 모두 활성이고, 필수 검사는 `policy`·`check`다. `windows`는 필수 검사에 들어 있지 않다.
 
 남은 것:
 
 1. **PR 실시간 상태의 NextUp 동기화 부재**: `src/core/attention.ts`의 `prOf`는 여전히 카드 로그·결과에서 PR URL을 탐지할 뿐, GitHub의 실제 열림·병합·닫힘·리뷰 상태를 조회해 반영하지 않는다. 이미 병합되거나 닫힌 PR도 로컬에서 처리 표시하지 않으면 검토 티켓으로 남는다.
 2. **새 커밋·인간 검토 완료 추적 미연동**: `o review --post`가 게시 직전 head 변경을 막기는 하지만, 에이전트 PR에 새 커밋이 올라온 뒤 이전 검토와 구분해 재검토를 띄우거나 사람의 검토 완료 상태를 NextUp에 자동 반영하는 경로는 없다.
-3. **미확인 사항**: 실제 GitHub PR에 대한 `o review --post` 실행과 댓글 게시는 이 문서 갱신 작업에서 실행 확인하지 않았다.
+3. **필수 검사 `check` 미실행**: `branch-flow.yml`의 마지막 실행은 2026-11-11이고, PR #136에도 `check`가 붙지 않아 병합 상태가 BLOCKED다. 기본 브랜치 `main`의 파일은 `pull_request`, `test_2`의 파일은 `pull_request_target`만 선언한다. 원인 설명과 조치안은 작성 시점에 열려 있는 PR #137에 있다(병합 전).
+4. **미확인 사항**: 실제 GitHub PR에 대한 `o review --post` 실행과 댓글 게시는 이 문서 갱신 작업에서 실행 확인하지 않았다.
 
 ## 4. 사용량 최적화
 
