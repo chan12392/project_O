@@ -291,7 +291,9 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(super::super::opencode::project_config(&link).is_none(), "the link's own parents have no config");
-        assert_eq!(opencode_skip(&link), Some(project_config_skip(&dir.join("configured").join("opencode.json"))));
+        // Found where the link really points (the temp folder may be a short 8.3 name, e.g. RUNNER~1).
+        let real = std::path::PathBuf::from(crate::run::store::resolved_path(&dir.join("configured").to_string_lossy()));
+        assert_eq!(opencode_skip(&link), Some(project_config_skip(&real.join("opencode.json"))));
         assert_eq!(opencode_skip(&elsewhere), None);
         // A folder that cannot be resolved is not looked up at all.
         assert!(opencode_skip(&dir.join("missing")).is_some_and(|why| why.contains("확인하지 못해")));
