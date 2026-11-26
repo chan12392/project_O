@@ -27,7 +27,7 @@ fn values(path: &Path) -> io::Result<Vec<Value>> {
 }
 
 fn reconcile(home: &Path, selected_run: Option<&str>, project: Option<&str>, apply: bool) -> io::Result<Vec<Change>> {
-    let mut journal = accounting::read_journal(home)?;
+    let mut journal = accounting::open_journal(home, apply)?;
     let reservations = home.join("o.db").is_file().then(|| rusqlite::Connection::open_with_flags(home.join("o.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)).transpose().map_err(io::Error::other)?;
     let mut changes = Vec::new();
     let mut dirs = match fs::read_dir(home.join("runs")) { Ok(entries) => entries.collect::<Result<Vec<_>, _>>()?, Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(), Err(e) => return Err(e) };
@@ -162,9 +162,16 @@ mod tests {
         let mut collector = Collector::new(ProviderId::Claude, None, false, "2026-11-12T01:00:00Z".into());
         collector.source_end = raw.len() as u64; collector.observe(&raw);
         collector.settle(&home, &home.join("profile"), "run:run:a:claude:1", "runs/run/cards/a.raw.jsonl", "2026-11-12T01:01:00Z", true, vec![]).unwrap();
+        let journal = home.join("usage-journal.jsonl");
+        let intact = fs::read(&journal).unwrap();
+        let damaged = [intact.as_slice(), b"{\"usageId\":\"interrupted"].concat();
+        fs::write(&journal, &damaged).unwrap();
+        assert_eq!(reconcile(&home, Some("run"), None, false).unwrap()[0].after, 20.0);
+        assert_eq!(fs::read(&journal).unwrap(), damaged);
         // Exercise the maintenance implementation on fixture data, below the human-only CLI boundary.
         assert!(reconcile(&home, Some("run"), None, true).unwrap()[0].applied);
         assert!(!reconcile(&home, Some("run"), None, true).unwrap()[0].applied);
+        assert_eq!(fs::read(&journal).unwrap(), intact);
         assert_eq!(values(&home.join("runs/run/events.jsonl")).unwrap().iter().filter(|e| e["t"] == "card.usage.settled").count(), 1);
     }
 }

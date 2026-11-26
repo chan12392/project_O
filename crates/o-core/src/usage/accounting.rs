@@ -1,7 +1,7 @@
 //! Durable, replaceable usage reports. The journal is evidence; o.db is only an index.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -150,11 +150,9 @@ impl Collector {
     #[allow(clippy::too_many_arguments)]
     pub fn settle(&self, home: &Path, profile: &Path, usage_id: &str, source: &str, ended: &str, finished: bool, replaces: Vec<String>) -> io::Result<Option<Settlement>> {
         fs::create_dir_all(home)?;
-        let mut journal = OpenOptions::new().create(true).read(true).append(true).open(home.join("usage-journal.jsonl"))?;
+        let mut journal = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(home.join("usage-journal.jsonl"))?;
         journal.lock()?;
-        let mut text = String::new();
-        journal.read_to_string(&mut text)?;
-        let previous = parse_journal(&text)?;
+        let previous = load_journal(home, &mut journal, true)?;
         let Some(settled) = self.calculate(&previous, profile, usage_id, source, ended, finished, replaces)? else { return Ok(None) };
         if !previous.iter().any(|v| v == &settled) {
             serde_json::to_writer(&mut journal, &settled)?;
@@ -216,19 +214,51 @@ impl Collector {
 }
 
 pub fn read_journal(home: &Path) -> io::Result<Vec<Settlement>> {
-    let mut file = match fs::File::open(home.join("usage-journal.jsonl")) {
+    open_journal(home, false)
+}
+
+pub(super) fn open_journal(home: &Path, repair: bool) -> io::Result<Vec<Settlement>> {
+    let mut file = match OpenOptions::new().read(true).write(repair).open(home.join("usage-journal.jsonl")) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
-    file.lock_shared()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    parse_journal(&text)
+    if repair { file.lock()?; } else { file.lock_shared()?; }
+    load_journal(home, &mut file, repair)
 }
 
-fn parse_journal(text: &str) -> io::Result<Vec<Settlement>> {
-    text.lines().filter(|l| !l.is_empty()).map(|line| serde_json::from_str(line).map_err(io::Error::other)).collect()
+/// Reads under the journal lock. Only an unterminated JSON fragment can be a torn append.
+fn load_journal(home: &Path, file: &mut fs::File, repair: bool) -> io::Result<Vec<Settlement>> {
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let mut reports = Vec::new();
+    for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+        if matches!(line, b"\n" | b"\r\n") { continue; }
+        let terminated = line.ends_with(b"\n");
+        match serde_json::from_slice::<Settlement>(line) {
+            Ok(report) => {
+                reports.push(report);
+                if !terminated && repair {
+                    file.write_all(b"\n")?;
+                    file.sync_data()?;
+                }
+            }
+            Err(error) if !terminated && error.is_eof() => {
+                if repair {
+                    let id = crate::run::store::new_run_id(chrono::Utc::now());
+                    let mut backup = OpenOptions::new().write(true).create_new(true)
+                        .open(home.join(format!("usage-journal.partial-{id}")))?;
+                    backup.write_all(line)?;
+                    backup.sync_all()?;
+                    file.set_len((bytes.len() - line.len()) as u64)?;
+                    file.seek(SeekFrom::End(0))?;
+                    file.sync_data()?;
+                }
+            }
+            Err(error) => return Err(io::Error::other(error)),
+        }
+    }
+    Ok(reports)
 }
 
 /// References survive consumers dropping unknown events or serializing typed events again.
