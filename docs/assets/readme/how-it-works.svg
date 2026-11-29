@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="780" viewBox="0 0 1200 780" role="img" aria-labelledby="title desc">
+  <title id="title">How project_O runs a work card</title>
+  <desc id="desc">The Tauri 2 and React desktop app and the Rust o CLI share o-core. Official agent CLIs use your own logins. Their run events feed a local SQLite index and the control tower. O guard checks agent tool calls, Git commits and pushes, and pull requests at separate points. November 29, 2026.</desc>
+  <rect width="1200" height="780" fill="#f4f6fa"/>
+  <g>
+    <text font-family="sans-serif" x="52" y="88" font-size="54" font-weight="700" fill="#172131">How a work card runs</text>
+    <text font-family="sans-serif" x="1148" y="78" text-anchor="end" font-size="20" fill="#47576c">2026-11-29</text>
+    <path d="M52 122h1096" stroke="#a6b3c4" stroke-width="2"/>
+    <g fill="#ffffff" stroke="#9aabbe" stroke-width="2">
+      <rect x="52" y="154" width="245" height="86" rx="9"/><rect x="52" y="264" width="245" height="86" rx="9"/>
+      <rect x="385" y="199" width="216" height="110" rx="9"/>
+      <rect x="680" y="154" width="468" height="196" rx="9"/>
+      <rect x="680" y="403" width="468" height="115" rx="9"/>
+    </g>
+    <rect x="52" y="403" width="549" height="115" rx="9" fill="#e0ebff" stroke="#819bcb" stroke-width="2"/>
+    <g fill="none" stroke="#244da9" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M298 197h36v110h-36 M334 252h44m-10-8 10 8-10 8"/>
+      <path d="M602 252h71m-10-8 10 8-10 8"/>
+      <path d="M914 351v45m-8-10 8 10 8-10"/>
+      <path d="M679 459h-71m10-8-10 8 10 8"/>
+    </g>
+    <g fill="#172131" font-size="31" font-weight="700">
+      <text font-family="sans-serif" x="73" y="193" font-size="31" font-weight="700">Desktop app</text><text font-family="sans-serif" x="73" y="304" font-size="31" font-weight="700">o CLI</text>
+      <text font-family="sans-serif" x="407" y="246" font-size="31" font-weight="700">o-core</text><text font-family="sans-serif" x="703" y="197" font-size="31" font-weight="700">Official agent CLIs</text>
+      <text font-family="sans-serif" x="703" y="450" font-size="31" font-weight="700">Local run records</text><text font-family="sans-serif" x="74" y="450" font-size="31" font-weight="700">Control tower</text>
+    </g>
+    <g fill="#42536b" font-size="23">
+      <text font-family="sans-serif" x="74" y="222" font-size="23">Tauri 2 + React</text><text font-family="sans-serif" x="74" y="334" font-size="23">Rust</text>
+      <text font-family="sans-serif" x="407" y="279" font-size="23">Policy and runs</text>
+      <text font-family="sans-serif" x="704" y="230" font-size="23">Each CLI uses your own login.</text>
+      <text font-family="sans-serif" x="704" y="274" font-size="23">Claude Code, Codex, OpenCode, Devin</text>
+      <text font-family="sans-serif" x="704" y="309" font-size="23">Antigravity (opt-in terminal cards)</text>
+      <text font-family="sans-serif" x="704" y="486" font-size="23">events.jsonl feeds o.db (SQLite).</text>
+      <text font-family="sans-serif" x="74" y="486" font-size="23">See active cards and requests for input.</text>
+    </g>
+    <rect x="0" y="562" width="1200" height="218" fill="#151d2b"/>
+    <text font-family="sans-serif" x="52" y="615" font-size="33" font-weight="700" fill="#f4f7fc">Where O guard checks the work</text>
+    <path d="M52 637h1096" stroke="#596678"/>
+    <g fill="#a9caff" font-size="26" font-weight="700">
+      <text font-family="sans-serif" x="52" y="681" font-size="26" font-weight="700">Agent tool call</text><text font-family="sans-serif" x="444" y="681" font-size="26" font-weight="700">Commit or push</text><text font-family="sans-serif" x="822" y="681" font-size="26" font-weight="700">Pull request</text>
+    </g>
+    <g fill="#edf2fa" font-size="22">
+      <text font-family="sans-serif" x="52" y="719" font-size="22">Claude Code and Codex</text><text font-family="sans-serif" x="52" y="748" font-size="22">project hooks check requests.</text>
+      <text font-family="sans-serif" x="444" y="719" font-size="22">Git hooks check staged code</text><text font-family="sans-serif" x="444" y="748" font-size="22">and protected branches.</text>
+      <text font-family="sans-serif" x="822" y="719" font-size="22">CI scans the repository</text><text font-family="sans-serif" x="822" y="748" font-size="22">with o scan --all.</text>
+    </g>
+  </g>
+</svg>
