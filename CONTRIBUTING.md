@@ -13,7 +13,7 @@ project_O is a personal project a small team works on. Bug reports and pull requ
 
 ## Development environment
 
-Windows, Rust (stable), Node.js 22.18 or later. macOS (Apple Silicon) is experimental and built from source; scheduled runs and the installer are Windows-only ([README](README.md#supported-operating-systems)).
+Windows, Rust (stable), Node.js 22.18 or later. macOS (Apple Silicon) is experimental and built from source; scheduled runs and the installer are Windows-only ([reference](docs/REFERENCE.md#before-you-start)).
 
 ### Install `o` first
 
