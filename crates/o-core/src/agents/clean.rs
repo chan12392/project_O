@@ -54,6 +54,9 @@ pub fn profile_home(root: &Path, provider: ProviderId) -> PathBuf {
 const KEEP: &[&str] = &[
     "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMW6432",
     "COMMONPROGRAMW6432", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "OS", "NUMBER_OF_PROCESSORS", "LANG", "TERM", "COLORTERM",
+    // Unix: who the user is and their temp folder. Claude on macOS finds its sign-in in the
+    // login keychain by `USER`; without it every clean run reads as signed out.
+    "USER", "LOGNAME", "TMPDIR",
 ];
 const KEEP_PREFIX: &[&str] = &["PROGRAMFILES", "COMMONPROGRAMFILES", "PROCESSOR_", "LC_"];
 
@@ -65,8 +68,16 @@ fn keeps(name: &str) -> bool {
 /// The whole environment of a clean CLI: the kept system variables of `parent`,
 /// the profile home as the user's home, and the provider's own pointer into it.
 pub fn clean_env_from(parent: impl IntoIterator<Item = (String, String)>, home: &Path, provider: ProviderId) -> BTreeMap<String, String> {
+    let parent: Vec<(String, String)> = parent.into_iter().collect();
+    let real_home = parent.iter().find(|(name, _)| name == "HOME").map(|(_, value)| value.clone());
     let mut env: BTreeMap<String, String> = parent.into_iter().filter(|(name, _)| keeps(name) || super::auth_env_names(provider).iter().any(|auth| name.eq_ignore_ascii_case(auth))).collect();
-    let text = home.to_string_lossy().into_owned();
+    // A CLI whose sign-in lives in the system keychain keeps the real home: macOS finds the
+    // login keychain under `$HOME/Library`, so the profile home would hide it (ADR-0013 개정).
+    // Its config is still the profile's, through `clean_env` below.
+    let text = match real_home {
+        Some(real) if providers::get(provider).keychain_home() => real,
+        _ => home.to_string_lossy().into_owned(),
+    };
     env.insert("USERPROFILE".into(), text.clone());
     env.insert("HOME".into(), text.clone());
     if text.get(1..2) == Some(":") {

@@ -88,6 +88,27 @@ fn clean_env_keeps_system_variables_and_points_home_at_the_profile() {
 }
 
 #[test]
+fn macos_claude_keeps_the_real_home_for_its_keychain_sign_in() {
+    let parent = [("PATH", "/usr/bin"), ("HOME", "/Users/someone"), ("USER", "someone"), ("LOGNAME", "someone"), ("TMPDIR", "/var/folders/x/T/"), ("SHELL", "/bin/zsh")]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+    let home = Path::new("/state/project_O-agents/claude/home");
+    let claude = clean_env_from(parent.clone(), home, ProviderId::Claude);
+    // Every clean CLI keeps who the user is and their temp folder (the keychain is looked up by USER).
+    for kept in ["USER", "LOGNAME", "TMPDIR"] {
+        assert!(claude.contains_key(kept), "{kept}");
+    }
+    assert!(!claude.contains_key("SHELL"));
+    // Claude's config always moves into the profile.
+    assert_eq!(claude["CLAUDE_CONFIG_DIR"], home.join(".claude").to_string_lossy());
+    let expected = if cfg!(target_os = "macos") { "/Users/someone".to_string() } else { home.to_string_lossy().into_owned() };
+    assert_eq!(claude["HOME"], expected);
+    // Codex and OpenCode keep their logins in the profile: their home never moves back.
+    for provider in [ProviderId::Codex, ProviderId::OpenCode] {
+        assert_eq!(clean_env_from(parent.clone(), home, provider)["HOME"], home.to_string_lossy(), "{provider:?}");
+    }
+}
+
+#[test]
 fn clean_profiles_pass_only_their_provider_auth_environment() {
     let parent = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "UNRELATED_SECRET"]
         .map(|name| (name.to_string(), format!("fixture-{name}")));

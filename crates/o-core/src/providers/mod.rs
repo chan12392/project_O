@@ -144,6 +144,12 @@ pub trait Provider: Sync {
     /// The one variable a clean launch adds: the CLI's config folder inside the
     /// profile home, or a switch when the CLI keeps its own folder there.
     fn clean_env(&self, home: &Path) -> (&'static str, String);
+    /// Whether a clean launch keeps the person's real `HOME` because the CLI keeps its
+    /// sign-in in the system keychain, which macOS looks up under `$HOME/Library`. Only a CLI
+    /// whose whole config moves through `clean_env` may say yes. Default: `false`.
+    fn keychain_home(&self) -> bool {
+        false
+    }
     /// A temp folder of the profile's own that a clean launch uses as TEMP/TMP instead of the
     /// person's. `None` (the default): the person's temp folder is kept.
     fn clean_temp(&self, _home: &Path) -> Option<std::path::PathBuf> {
