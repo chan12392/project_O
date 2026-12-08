@@ -1,7 +1,7 @@
 import { ChevronsUpDown, CircleHelp, Plug, RefreshCw, Settings as SettingsIcon, UserRound } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 
-import { useDismiss } from "../../lib/dismiss.ts";
+import { usePopover } from "../../lib/dismiss.ts";
 import { ICON_BUTTON } from "../../lib/format.ts";
 
 export const ACCOUNT_BUTTON_ID = "account-menu-button";
@@ -20,11 +20,7 @@ function Avatar({ size = "size-7" }: { size?: string }) {
  * none is offered) with a small menu above it, and a settings button.
  */
 export function AccountMenu({ onSettings, onAbout, onAgents, onRefreshUsage }: { onSettings: () => void; onAbout: () => void; onAgents: () => void; onRefreshUsage?: () => void }) {
-  const [open, setOpen] = useState(false);
-  const panel = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  const close = useCallback(() => setOpen(false), []);
-  useDismiss(panel, open, close, button);
+  const { open, setOpen, close, panel, button } = usePopover();
   useEffect(() => {
     if (open) panel.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
   }, [open]);

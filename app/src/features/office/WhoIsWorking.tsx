@@ -1,8 +1,7 @@
 import { Users } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
 
 import type { CardView, RunView } from "../../../../src/core/snapshot.ts";
-import { useDismiss } from "../../lib/dismiss.ts";
+import { usePopover } from "../../lib/dismiss.ts";
 import { ICON_BUTTON, PROVIDER_SHORT, STATE_WORD, clip, timeOf } from "../../lib/format.ts";
 import { AgentStateDot } from "../../ui/AgentStateDot.tsx";
 import { lookOf } from "./characters.ts";
@@ -15,11 +14,7 @@ const RECENT = 6;
  * who in this project is working on what, at a glance from the chat header.
  */
 export function WhoIsWorking({ runs, onOpen }: { runs: RunView[]; onOpen: (run: string, card: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const panel = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  const close = useCallback(() => setOpen(false), []);
-  useDismiss(panel, open, close, button);
+  const { open, setOpen, close, panel, button } = usePopover();
 
   const cards = runs.flatMap((run) => run.cards.map((card) => ({ run, card })));
   // Only running cards count as working: a card waiting its turn (an unfinished depends_on, a
