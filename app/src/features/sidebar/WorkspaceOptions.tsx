@@ -1,8 +1,8 @@
 import { SlidersHorizontal } from "lucide-react";
-import { useCallback, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useRef, type KeyboardEvent } from "react";
 
 import { GROUP_BYS, RUN_LIMITS, SORT_BYS, type GroupBy, type SidebarView, type SortBy } from "../../data/sidebarView.ts";
-import { useDismiss } from "../../lib/dismiss.ts";
+import { usePopover } from "../../lib/dismiss.ts";
 import { Switch } from "../../ui/controls.tsx";
 
 const GROUP_WORD: Record<GroupBy, string> = { none: "없음", group: "사용자 그룹", status: "상태" };
@@ -25,11 +25,7 @@ export function WorkspaceOptions({ view, onChange, buttonClass }: {
   /** The title row's icon-button look (Sidebar's HEAD_BUTTON), plus any margin. */
   buttonClass: string;
 }) {
-  const [open, setOpen] = useState(false);
-  const panel = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  const close = useCallback(() => setOpen(false), []);
-  useDismiss(panel, open, close, button);
+  const { open, setOpen, close, panel, button } = usePopover();
   const id = useId();
   const manual = view.sortBy === "manual";
   return (

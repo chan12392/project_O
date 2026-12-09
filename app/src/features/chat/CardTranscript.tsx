@@ -3,6 +3,7 @@ import { BookOpen, CircleAlert, CircleCheck, FilePen, FileText, Gauge, Globe, Ho
 import type { CardLogEntry, CardView, RunView } from "../../../../src/core/snapshot.ts";
 import { EMPTY_COMPOSER, type Composer } from "../../../../src/core/panes.ts";
 import { lookOf } from "../office/characters.ts";
+import { composerKey } from "../../lib/dismiss.ts";
 import { PROVIDER_NAME, STATE_WORD, errorText, modelLine, timeOf } from "../../lib/format.ts";
 import { AgentStateDot } from "../../ui/AgentStateDot.tsx";
 import { Avatar } from "../office/Avatar.tsx";
@@ -47,18 +48,7 @@ export function CardTranscript({ card, run, names, api, onFollowup, composer }: 
     finally { setSending(false); }
   };
   // As the lead composer: Ctrl+Enter inserts a line break, Shift+Enter keeps the default one, Enter sends.
-  const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-    if (event.ctrlKey && !event.altKey && !event.metaKey) {
-      event.preventDefault();
-      const input = event.currentTarget;
-      input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
-      setDraft(input.value);
-    } else if (!event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      event.preventDefault();
-      if (!event.repeat) void send();
-    }
-  };
+  const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => composerKey(event, setDraft, () => void send());
   // Who wrote a team message, drawn as in the team chat: a card's own person, or the lead.
   const avatarOf = (party: string) => {
     const sender = run.cards.find((c) => c.id === party);
