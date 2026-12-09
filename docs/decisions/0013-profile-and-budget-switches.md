@@ -37,3 +37,9 @@ ADR-0010은 깨끗한 프로필, 이전 작업 컨텍스트 주입, 예산에 �
 - `RunMode`는 `{ profile, context }`만 가진다. effort 낮춤은 실행마다 고르지 않고 하루 예산 스위치를 따른다.
 - `OEvent::RunMode`의 필드가 바뀌었다. `BudgetReport`에 `enabled`, `Pace`에 `off`가 생겼다(화면은 예전 `o`가 `enabled`를 주지 않으면 켜짐으로 본다).
 - 되돌리기: `dailyBudgetEnabled`를 지우면 켜짐으로 돌아간다. 프로필은 앱 설정이나 `--profile`로 언제든 바꾼다.
+
+## 개정 1 (2026-12-07, macOS Claude 로그인)
+
+- 문제: macOS에서 project_O 프로필의 Claude는 항상 "로그인 안 됨"이었다. Claude는 macOS에서 로그인 정보를 로그인 키체인에 두는데, (1) 깨끗한 환경이 `USER`를 지워 키체인 항목의 계정 이름을 잃고, (2) `HOME`을 프로필 폴더로 바꾸면 macOS가 `$HOME/Library`에서 로그인 키체인을 찾지 못한다(`security default-keychain` → "A default keychain could not be found"). 그래서 공식 로그인을 해도 프로필이 그 로그인을 읽지 못한다.
+- 결정: 깨끗한 환경은 모든 CLI에 `USER`·`LOGNAME`·`TMPDIR`를 남긴다. macOS의 Claude만 `HOME`을 사람의 실제 홈으로 둔다(`Provider::keychain_home`). 설정·상태·전역 지시 파일은 그대로 `CLAUDE_CONFIG_DIR`(프로필 안)로 옮겨지고, 실제 홈의 지시 파일은 `claudeMdExcludes`가 계속 뺀다. Claude는 설정 폴더마다 키체인 항목을 따로 쓰므로 프로필 로그인은 평소 로그인과 섞이지 않는다.
+- 범위: Windows·Linux와 다른 CLI(Codex·OpenCode는 로그인 파일을 프로필 안에 둔다)의 동작은 바뀌지 않는다. 실제 로그인 후 카드·총괄 실행은 사람이 확인해야 한다.

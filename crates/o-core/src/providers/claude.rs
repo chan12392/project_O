@@ -227,6 +227,13 @@ impl Provider for Claude {
         ("CLAUDE_CONFIG_DIR", home.join(".claude").to_string_lossy().into_owned())
     }
 
+    /// macOS: Claude keeps its sign-in in the login keychain (one entry per config folder), so
+    /// a profile home would read as signed out. `CLAUDE_CONFIG_DIR` already moves its settings,
+    /// state and instruction files, and `claudeMdExcludes` skips the real home's.
+    fn keychain_home(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
+
     /// Claude's only file in a clean profile: its settings.
     fn prepare_profile(&self, home: &Path, real_home: &Path) -> io::Result<()> {
         let settings = home.join(".claude").join("settings.json");
