@@ -55,7 +55,7 @@ fn devin_receives_the_complete_large_predecessor_result_without_a_worktree() {
         }
         Ok(child)
     });
-    assert_eq!(run_plan(&home, "run", &plan, None, spawner).unwrap(), CardStatus::Done);
+    assert_eq!(run_plan(&home, "run", &plan, spawner).unwrap(), CardStatus::Done);
     let received = std::fs::read_to_string(base.join("received.txt")).unwrap();
     assert!(received.contains(&serde_json::to_string(&sample_result()).unwrap()));
     assert!(!observed.lock().unwrap().as_ref().unwrap().exists());

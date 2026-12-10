@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use o_core::run::events::{CardInfo, CardStatus, OEvent};
 use o_core::sys::js::js_len;
 use o_core::run::plan::ProviderId;
-use o_core::run::mode::{Profile, RunMode};
+use o_core::run::mode::RunMode;
 use o_core::policy::{check_plan, empty_counts, PolicyContext, LIMITS};
 use o_core::review::{self, Gh, PullRequest, ReviewArgs};
 use o_core::run::store::{append_event, read_events, run_dir};
@@ -23,7 +23,7 @@ fn args(list: &[&str]) -> Vec<String> {
 
 #[test]
 fn arguments_parse_and_bad_ones_are_refused() {
-    let parsed = review::parse_args(&args(&["12", "--provider", "codex", "--model", "gpt-6.1-sol", "--effort", "high", "--clean", "--post"])).unwrap();
+    let parsed = review::parse_args(&args(&["12", "--provider", "codex", "--model", "gpt-6.1-sol", "--effort", "high", "--post"])).unwrap();
     assert_eq!(
         parsed,
         ReviewArgs {
@@ -31,12 +31,16 @@ fn arguments_parse_and_bad_ones_are_refused() {
             provider: Some(ProviderId::Codex),
             model: Some("gpt-6.1-sol".into()),
             effort: Some("high".into()),
-            mode: RunMode::of(Profile::ProjectO),
+            mode: RunMode::default(),
             post: true,
             dry_run: false,
             detach: false
         }
     );
+    // ADR-0052: the project_O profile options are gone and say so.
+    for removed in ["--clean", "--profile=own"] {
+        assert!(review::parse_args(&args(&["12", removed])).unwrap_err().contains("ADR-0052"), "{removed}");
+    }
     let url = review::parse_args(&args(&["https://github.com/acme/app/pull/7/", "--dry-run", "--detach"])).unwrap();
     assert_eq!(url.selector, "https://github.com/acme/app/pull/7");
     assert!(url.dry_run && url.detach && !url.post);
@@ -167,7 +171,6 @@ fn ctx() -> PolicyContext {
     PolicyContext {
         now: "2026-11-02T10:00:00Z".parse::<DateTime<Utc>>().unwrap(),
         active_by_provider: empty_counts(),
-        started_today: 0,
         cooldowns: Default::default(),
         over_budget: Default::default(),
         project_exists: Box::new(|_| true),
@@ -175,6 +178,7 @@ fn ctx() -> PolicyContext {
         o_home: "C:/Users/me/AppData/Local/project_O".into(),
         user_home: "C:/Users/me".into(),
         resolve: Box::new(|p: &str| p.to_string()),
+        agy_workers_allowed: false,
     }
 }
 
@@ -449,13 +453,14 @@ fn a_review_run_gets_no_shared_context() {
     let home = temp_home("nocontext");
     let task = review::build_task(&pr(), "diff --git a/a.ts b/a.ts\n+x\n", "n", true);
     let checked = check_plan(&review::build_plan("C:/Users/me/projects/app", 7, &task.text, ProviderId::Codex, None, None), &ctx());
-    review::create_run(&home, "r2", &checked.plan.unwrap(), RunMode::of(Profile::ProjectO)).unwrap();
+    let approved = review::create_run(&home, "r2", &checked.plan.unwrap(), RunMode::default()).unwrap();
+    assert!(!approved.mode().context);
     assert!(!o_core::context::enabled(&home, "r2"));
-    assert!(run_dir(&home, "r2").join("clean").exists());
+    // ADR-0052: a review runs with the person's own setup, so no `clean` marker is written.
+    assert!(!run_dir(&home, "r2").join("clean").exists());
 }
 
 #[test]
-fn the_app_asks_for_a_posted_background_review_on_its_profile() {
-    assert_eq!(review::request_args("7", Profile::Own), args(&["review", "7", "--post", "--detach", "--profile", "own"]));
-    assert_eq!(review::request_args("7", Profile::ProjectO), args(&["review", "7", "--post", "--detach", "--profile", "project-o"]));
+fn the_app_asks_for_a_posted_background_review() {
+    assert_eq!(review::request_args("7"), args(&["review", "7", "--post", "--detach"]));
 }

@@ -13,6 +13,8 @@ fn fixture() -> (PathBuf, PathBuf) {
     let base = std::env::temp_dir().join(format!("o-resource-{}-{unique}", std::process::id()));
     let project = base.join("project");
     std::fs::create_dir_all(&project).unwrap();
+    // Tests hold several slots at once; the RAM cap (ADR-0037) would make them depend on this PC's memory.
+    o_core::run::ram::write_enabled(&base.join("state"), false).unwrap();
     (base.join("state"), project)
 }
 
@@ -183,7 +185,7 @@ fn process_fixture() {
             command.args(["--exact", "process_fixture"]).env_remove("O_RESOURCE_HOME").env_remove("O_RESOURCE_MARK_EXIT").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
             let mut worker = o_core::sys::proc::spawn_worker(&mut command).unwrap();
             let mut tree = o_core::sys::proc::contain(&worker).unwrap();
-            link_slot(&home, lease, worker.id()).unwrap();
+            link_slot(&home, lease, worker.id(), None).unwrap();
             o_core::sys::proc::resume_worker(worker.id()).unwrap();
             worker.wait().unwrap();
             assert!(tree.stop_and_confirm());
@@ -251,7 +253,7 @@ fn pipe_holding_descendant_runner_fixture() {
         launch.args(["--exact", "process_fixture", "--nocapture"]).env("O_RESOURCE_PIPE_PARENT", &marker);
         Ok(launch)
     });
-    assert_eq!(run_plan(&home, "run", &plan, None, spawner).unwrap(), CardStatus::Done);
+    assert_eq!(run_plan(&home, "run", &plan, spawner).unwrap(), CardStatus::Done);
     assert!(!resource_held(&home, "run", "one").unwrap());
 }
 
@@ -299,7 +301,7 @@ fn outside_job_pipe_runner_fixture() {
         if stderr_only { launch.env("O_RESOURCE_EXTERNAL_STDERR", "1"); }
         Ok(launch)
     });
-    let status = run_plan(&home, "run", &plan, None, spawner).unwrap();
+    let status = run_plan(&home, "run", &plan, spawner).unwrap();
     let events = read_events(&home, "run");
     let _ = holder.kill();
     let _ = holder.wait();
@@ -349,7 +351,7 @@ fn independent_cards_run_concurrently_with_separate_outputs() {
         launch.args(["--exact", "process_fixture", "--nocapture"]).env("O_RESOURCE_PARALLEL", &directory).env("O_RESOURCE_PARALLEL_ID", &spec.env["O_CARD_ID"]);
         Ok(launch)
     });
-    assert_eq!(run_plan(&home, "run", &plan, None, spawner).unwrap(), CardStatus::Done);
+    assert_eq!(run_plan(&home, "run", &plan, spawner).unwrap(), CardStatus::Done);
     let events = read_events(&home, "run");
     for id in ["one", "two"] {
         assert!(events.iter().any(|event| matches!(event, OEvent::CardEnd { card_id, status: CardStatus::Done, result: Some(text), .. } if card_id == id && text == id)));
@@ -378,7 +380,7 @@ fn card_spawner_respects_explicit_environment_and_inherits_fake_api_key() {
                 .env("O_RESOURCE_CUSTOM", "fixture").env("ANTHROPIC_API_KEY", "fake-only");
             Ok(launch)
         });
-        assert_eq!(run_plan(&home, "one", &plan, None, spawner).unwrap(), CardStatus::Done);
+        assert_eq!(run_plan(&home, "one", &plan, spawner).unwrap(), CardStatus::Done);
         let audit: serde_json::Value = serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
         assert_eq!(audit["api_key_present"], true);
         assert_eq!(audit["custom"], "fixture");
@@ -404,7 +406,7 @@ fn marker_failure_stops_suspended_card_before_releasing_its_reservation() {
         launch.args(["--exact", "process_fixture", "--nocapture"]).env("O_RESOURCE_AUDIT", &output);
         Ok(launch)
     });
-    assert_eq!(run_plan(&home, "one", &plan, None, spawner).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan(&home, "one", &plan, spawner).unwrap(), CardStatus::Failed);
     assert!(!marker.exists());
     assert!(!resource_held(&home, "one", "one").unwrap());
     assert_eq!(started_on(&home, Utc::now()).unwrap(), 0);
@@ -437,7 +439,7 @@ fn failed_exit_confirmation_keeps_card_reservation() {
         launch.args(["--exact", "process_fixture", "--nocapture"]).env("O_RESOURCE_AUDIT", &output);
         Ok(launch)
     });
-    assert_eq!(run_plan(&home, "one", &plan, None, spawner).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan(&home, "one", &plan, spawner).unwrap(), CardStatus::Failed);
     assert!(!dependent_started.load(std::sync::atomic::Ordering::SeqCst));
     assert!(o_core::run::store::read_events(&home, "one").iter().any(|event| matches!(event, OEvent::CardEnd { card_id, status: CardStatus::Failed, result: Some(text), .. } if card_id == "one" && text.contains("ok") && text.contains("확인하지 못해"))));
     assert!(marker.exists());
@@ -466,7 +468,7 @@ fn failed_spawn_marker_never_starts_card_and_refunds_reservation() {
         launch.args(["--exact", "process_fixture", "--nocapture"]).env("O_RESOURCE_AUDIT", &output);
         Ok(launch)
     });
-    assert_eq!(run_plan(&home, "one", &plan, None, spawner).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan(&home, "one", &plan, spawner).unwrap(), CardStatus::Failed);
     assert!(!marker.exists());
     assert!(!resource_held(&home, "one", "one").unwrap());
     assert_eq!(started_on(&home, Utc::now()).unwrap(), 0);
@@ -488,7 +490,7 @@ fn failed_native_process_creation_refunds_card_start() {
         launch.executable = executable.clone();
         Ok(launch)
     });
-    assert_eq!(run_plan(&home, "one", &plan, None, spawner).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan(&home, "one", &plan, spawner).unwrap(), CardStatus::Failed);
     assert!(!resource_held(&home, "one", "one").unwrap());
     assert_eq!(started_on(&home, Utc::now()).unwrap(), 0);
 }
@@ -638,7 +640,7 @@ fn dead_child_does_not_erase_lease_without_confirmed_release() {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command.args(["--exact", "process_fixture"]).env("O_RESOURCE_FAKE", "1");
     let mut child = o_core::sys::proc::hide_window(&mut command).spawn().unwrap();
-    link_slot(&home, &lease, child.id()).unwrap();
+    link_slot(&home, &lease, child.id(), None).unwrap();
     child.kill().unwrap();
     child.wait().unwrap();
     assert_eq!(o_core::run::store::held_by_provider(&home).unwrap().get(&ProviderId::Claude), Some(&1));
@@ -680,7 +682,7 @@ fn dead_workers_with_unreleased_leases_still_fill_provider_capacity() {
     for n in 0..o_core::policy::LIMITS.max_active_per_provider(ProviderId::Claude) {
         let id = format!("run{n}");
         let lease = granted(reserve(&home, &project, &id, &card(&id, vec![res(ResourceKind::External, &id, ResourceMode::Write)])));
-        link_slot(&home, &lease, child.id()).unwrap();
+        link_slot(&home, &lease, child.id(), None).unwrap();
     }
     child.kill().unwrap();
     child.wait().unwrap();
@@ -694,7 +696,7 @@ fn linux_lead_timeout_stops_owned_child_and_leaves_the_lead_usable() {
     use o_core::lead::{self, SendRequest};
     let (home, project) = fixture();
     let project = project.to_string_lossy().into_owned();
-    let req = SendRequest { project: &project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, clean: None, yolo: false };
+    let req = SendRequest { project: &project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, yolo: false };
     let spawner = |_: &o_core::providers::LaunchSpec, _: &str| {
         let mut command = support::fake_worker_launch()?;
         command.args(["--exact", "process_fixture"]).env("O_RESOURCE_FAKE", "1");
@@ -715,7 +717,7 @@ fn windows_lead_can_start_another_turn_after_exit() {
     use o_core::lead::{self, SendRequest};
     let (home, project) = fixture();
     let project_text = project.to_string_lossy().into_owned();
-    let req = SendRequest { project: &project_text, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, clean: None, yolo: false };
+    let req = SendRequest { project: &project_text, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, yolo: false };
     let spawner = move |_: &o_core::providers::LaunchSpec, _: &str| {
         let mut command = support::fake_worker_launch()?;
         command.args(["--exact", "process_fixture", "--nocapture"]).env("O_RESOURCE_LOCK", project.join("running"));
@@ -749,7 +751,7 @@ fn linux_worker_completes_or_stops_and_releases_with_warning() {
                 else { command.env("O_RESOURCE_DESCENDANT", &child_pid_file); }
                 Ok(command)
             });
-            run_plan(&worker_home, id, &plan, None, spawner).unwrap()
+            run_plan(&worker_home, id, &plan, spawner).unwrap()
         });
         if stop {
             for _ in 0..500 {
@@ -790,7 +792,7 @@ fn linux_inherited_pipe_warns_and_releases_reservation_after_cli_success() {
         Ok(launch)
     });
     let started = std::time::Instant::now();
-    assert_eq!(run_plan(&home, "run", &plan, None, spawner).unwrap(), CardStatus::Done);
+    assert_eq!(run_plan(&home, "run", &plan, spawner).unwrap(), CardStatus::Done);
     assert!(started.elapsed() < Duration::from_secs(15));
     assert!(!resource_held(&home, "run", "one").unwrap());
     assert!(read_events(&home, "run").iter().any(|event| matches!(event, OEvent::CardTool { summary, .. } if summary.contains("자손 종료를 확인할 수 없어 예약을 해제"))));
@@ -819,7 +821,7 @@ fn simultaneous_runners_serialize_a_shared_writer() {
                 Ok(command)
             });
             barrier.wait();
-            run_plan(&home, id, &plan, None, spawner).unwrap()
+            run_plan(&home, id, &plan, spawner).unwrap()
         }));
     }
     barrier.wait();
@@ -845,7 +847,7 @@ fn stopping_a_worker_releases_after_the_job_exits() {
             command.args(["--exact", "process_fixture"]).env("O_RESOURCE_FAKE", "1");
             Ok(command)
         });
-        run_plan(&worker_home, "one", &plan, None, spawner).unwrap()
+        run_plan(&worker_home, "one", &plan, spawner).unwrap()
     });
     for _ in 0..500 {
         if !active_markers(&home).is_empty() { break; }
@@ -874,7 +876,7 @@ fn stop_never_kills_an_unowned_or_mismatched_marker_pid() {
     }).collect();
     for run in ["legacy", "mismatch"] { create_run(&home, run, &plan).unwrap(); }
     let lease = granted(reserve(&home, &project, "mismatch", &card));
-    link_slot(&home, &lease, children[1].id()).unwrap();
+    link_slot(&home, &lease, children[1].id(), None).unwrap();
     for run in ["legacy", "mismatch"] {
         mark_active(&home, &ActiveMarker { run_id: run.into(), card_id: card.id.clone(), provider: card.provider, pid: children[0].id() }).unwrap();
         assert!(stop_run(&home, run).unwrap());
@@ -907,7 +909,7 @@ fn stop_requested_during_start_is_handled_by_the_owner() {
         Ok(command)
     });
     let started = std::time::Instant::now();
-    assert_eq!(run_plan(&home, "one", &plan, None, spawner).unwrap(), CardStatus::Stopped);
+    assert_eq!(run_plan(&home, "one", &plan, spawner).unwrap(), CardStatus::Stopped);
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(!resource_held(&home, "one", "one").unwrap());
 }
@@ -930,7 +932,7 @@ fn worker_descendant_exits_before_resources_are_released() {
         command.args(["--exact", "process_fixture", "--nocapture"]).env("O_RESOURCE_DESCENDANT", &child_pid_file);
         Ok(command)
     });
-    assert_eq!(run_plan(&home, "one", &plan, None, spawner).unwrap(), CardStatus::Done);
+    assert_eq!(run_plan(&home, "one", &plan, spawner).unwrap(), CardStatus::Done);
     let pid = std::fs::read_to_string(pid_file).unwrap().parse().unwrap();
     assert!(!o_core::sys::proc::is_alive(pid));
     assert!(!resource_held(&home, "one", "one").unwrap());
@@ -953,7 +955,7 @@ fn failed_worker_releases_only_after_exit() {
         command.args(["--exact", "process_fixture"]);
         Ok(command)
     });
-    assert_eq!(run_plan(&home, "one", &plan, None, spawner).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan(&home, "one", &plan, spawner).unwrap(), CardStatus::Failed);
     assert!(!resource_held(&home, "one", "one").unwrap());
     assert!(matches!(reserve(&home, &project, "two", &card), Reserved::Granted(_)));
 }

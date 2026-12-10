@@ -134,20 +134,4 @@ mod tests {
         assert_eq!(String::from_utf8(output.stdout).unwrap(), "a'$(printf WRONG)\nvalue|quoted ' $(bad)|unset");
     }
 
-    #[test]
-    fn clean_profiles_use_the_supplied_root_and_discard_secrets() {
-        use crate::agents::clean::{clean_env_from, profile_home};
-        use crate::run::plan::ProviderId;
-        let root = std::path::Path::new("/tmp/other ' root");
-        for provider in [ProviderId::Claude, ProviderId::Codex] {
-            let home = profile_home(root, provider);
-            let parent = [("PATH".into(), "/bin".into()), ("O_SECRET".into(), "do-not-inherit".into())];
-            let env = clean_env_from(parent, &home, provider);
-            assert_eq!(env.get("HOME").map(String::as_str), home.to_str());
-            assert!(!env.contains_key("O_SECRET"));
-            let code = payload("/bin/agent", &["login".into()], &env, home.to_str().unwrap()).unwrap();
-            assert!(code.contains(&quote(home.to_str().unwrap()).unwrap()));
-            assert!(!code.contains("do-not-inherit"));
-        }
-    }
 }

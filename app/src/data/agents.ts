@@ -1,8 +1,9 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 
+import { errorText } from "../lib/format.ts";
 import type { AgentStatus, Backend } from "../platform/backend/index.ts";
 
-/** One profile's agent check, as every screen sees it. */
+/** The agent check, as every screen sees it. */
 export interface AgentCheck {
   /** The newest list: this launch's check, else the one the last launch saw (`remembered`). */
   agents?: AgentStatus[];
@@ -18,69 +19,60 @@ interface Storage {
   set: (key: string, value: string) => void;
 }
 
-const storageKey = (clean: boolean) => `project-o.agents.${clean ? "clean" : "normal"}`;
+/** The key the person's own CLI setup was remembered under before ADR-0052 removed the project_O profile, so its last answer carries over. */
+const STORAGE_KEY = "project-o.agents.normal";
 
 /**
  * The agent CLIs' state shared by onboarding, Settings → 에이전트 and the composer: `o agents
- * status` takes 8–10 s, so it runs once per profile (clean or not) until someone asks again
- * ("다시 확인", after an install or sign-in), not once per screen. The last answer is kept in
- * this browser's storage, so the next launch can pick a lead at once while it checks again.
- * Only the newest check may land.
+ * status` takes 8–10 s, so it runs once until someone asks again ("다시 확인", after an install
+ * or sign-in), not once per screen. The last answer is kept in this browser's storage, so the
+ * next launch can pick a lead at once while it checks again. Only the newest check may land.
  */
-export function createAgentStore(load: (clean: boolean) => Promise<AgentStatus[]>, storage?: Storage) {
-  const entries = new Map<boolean, { state: AgentCheck; listeners: Set<() => void>; ticket: number; asked: boolean }>();
+export function createAgentStore(load: () => Promise<AgentStatus[]>, storage?: Storage) {
+  let agents: AgentStatus[] | undefined;
+  try {
+    const saved = storage?.get(STORAGE_KEY);
+    const parsed: unknown = saved ? JSON.parse(saved) : undefined;
+    if (Array.isArray(parsed)) agents = parsed as AgentStatus[];
+  } catch {
+    // Nothing usable remembered.
+  }
+  // Checking from the start: the first screen to look starts the check.
+  let state: AgentCheck = { agents, checking: true, remembered: agents !== undefined };
+  const listeners = new Set<() => void>();
+  let ticket = 0;
+  let asked = false;
 
-  const entry = (clean: boolean) => {
-    let found = entries.get(clean);
-    if (!found) {
-      let agents: AgentStatus[] | undefined;
-      try {
-        const saved = storage?.get(storageKey(clean));
-        const parsed: unknown = saved ? JSON.parse(saved) : undefined;
-        if (Array.isArray(parsed)) agents = parsed as AgentStatus[];
-      } catch {
-        // Nothing usable remembered.
-      }
-      // Checking from the start: the first screen to look starts the check.
-      found = { state: { agents, checking: true, remembered: agents !== undefined }, listeners: new Set(), ticket: 0, asked: false };
-      entries.set(clean, found);
-    }
-    return found;
+  const set = (next: AgentCheck) => {
+    state = next;
+    for (const listener of listeners) listener();
   };
 
-  const set = (clean: boolean, state: AgentCheck) => {
-    const e = entry(clean);
-    e.state = state;
-    for (const listener of e.listeners) listener();
-  };
-
-  const check = async (clean: boolean) => {
-    const e = entry(clean);
-    e.asked = true;
-    const ticket = ++e.ticket;
-    set(clean, { ...e.state, checking: true });
+  const check = async () => {
+    asked = true;
+    const mine = ++ticket;
+    set({ ...state, checking: true });
     try {
-      const agents = await load(clean);
-      if (ticket !== e.ticket) return;
-      set(clean, { agents, checking: false, remembered: false });
+      const agents = await load();
+      if (mine !== ticket) return;
+      set({ agents, checking: false, remembered: false });
       try {
-        storage?.set(storageKey(clean), JSON.stringify(agents));
+        storage?.set(STORAGE_KEY, JSON.stringify(agents));
       } catch {
         // Not remembered: the next launch checks first.
       }
     } catch (error) {
-      if (ticket === e.ticket) set(clean, { ...e.state, checking: false, error: error instanceof Error ? error.message : String(error) });
+      if (mine === ticket) set({ ...state, checking: false, error: errorText(error) });
     }
   };
 
   return {
-    get: (clean: boolean) => entry(clean).state,
-    /** Listens to a profile's check, starting it the first time anyone looks. */
-    subscribe: (clean: boolean, listener: () => void) => {
-      const e = entry(clean);
-      e.listeners.add(listener);
-      if (!e.asked) void check(clean);
-      return () => void e.listeners.delete(listener);
+    get: () => state,
+    /** Listens to the check, starting it the first time anyone looks. */
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      if (!asked) void check();
+      return () => void listeners.delete(listener);
     },
     check,
   };
@@ -105,16 +97,14 @@ const browserStorage: Storage = {
 
 const stores = new WeakMap<Backend, ReturnType<typeof createAgentStore>>();
 
-/** The shared agent check of this backend and profile, and a way to run it again. */
-export function useAgentCheck(api: Backend, clean: boolean) {
+/** The shared agent check of this backend, and a way to run it again. */
+export function useAgentCheck(api: Backend) {
   let store = stores.get(api);
   if (!store) {
-    store = createAgentStore((c) => api.agents(c), browserStorage);
+    store = createAgentStore(() => api.agents(), browserStorage);
     stores.set(api, store);
   }
   const shared = store;
-  const subscribe = useCallback((listener: () => void) => shared.subscribe(clean, listener), [shared, clean]);
-  const state = useSyncExternalStore(subscribe, () => shared.get(clean));
-  const recheck = useCallback(() => shared.check(clean), [shared, clean]);
-  return { ...state, recheck };
+  const state = useSyncExternalStore(shared.subscribe, shared.get);
+  return { ...state, recheck: shared.check };
 }

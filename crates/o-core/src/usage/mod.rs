@@ -7,6 +7,10 @@
 
 pub mod budget;
 pub mod probe;
+pub mod accounting;
+mod codex_tree;
+pub mod fallback;
+pub mod reconcile;
 
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +41,8 @@ pub struct Unavailable {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UsageReading {
     pub at: String,
+    // A reading saved before ADR-0052 may also carry `profile`; it is ignored when read
+    // (`budget::usage_is_stale` treats a `project-o` one as stale).
     pub windows: Vec<UsageWindow>,
     /// Providers whose CLI could not answer, with why.
     pub unavailable: Vec<Unavailable>,

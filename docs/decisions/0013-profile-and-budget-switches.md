@@ -13,6 +13,8 @@ ADR-0010은 깨끗한 프로필, 이전 작업 컨텍스트 주입, 예산에 �
 
 ### 1. project_O 프로필 사용 (프로필만 정한다)
 
+> 대체됨([ADR-0052](0052-remove-project-o-profile.md)): project_O 프로필과 `--profile`·`--clean`은 없어졌다. 카드·총괄·PR 검토는 늘 각 CLI의 평소 설정으로 돈다. 옛 `run.mode`의 `profile`, 실행 폴더의 `clean` 표식, localStorage의 `clean`은 읽기만 한다. §2(하루 사용 예산)는 그대로다.
+
 - 켜짐(기본): 카드와 총괄, 앱의 PR 검토를 Project O의 깨끗한 에이전트 프로필(`agents::clean`, 개인 훅·전역 지침·스킬·플러그인·MCP·메모리 없음)로 실행한다.
 - 꺼짐: 그 사람의 평소 CLI 설정(스킬·훅·메모리) 그대로 실행한다.
 - 공유 컨텍스트 주입(ADR-0005)은 이 스위치와 관계없이 켜져 있다(ADR-0010 이전과 같다). 끄는 길은 CLI의 `--no-context`뿐이다. PR 검토 카드는 지금처럼 컨텍스트를 받지 않는다(ADR-0006).
@@ -25,7 +27,7 @@ ADR-0010은 깨끗한 프로필, 이전 작업 컨텍스트 주입, 예산에 �
 
 - 켜짐(기본): ADR-0004 그대로. 하루 예산은 주간 한도의 12·13·14%, 하루가 지나는 속도보다 빨리 쓰면 카드 effort를 한두 단계 낮추고, 다 쓰면 그 에이전트의 새 카드를 `daily-budget`으로 막는다.
 - 꺼짐: 예산으로 막지도 effort를 낮추지도 않는다. 모든 프로바이더가 `state: "off"`가 되고, 오늘 쓴 양 숫자와 사용량 패널의 "오늘" 고리는 "예산 꺼짐"으로 표시된 채 남는다. 상태 표시줄과 계획 카드는 예산 소진 경고를 띄우지 않는다.
-- 바뀌지 않는 것: 구독 자체의 한도(CLI가 알려 주는 한도·쿨다운), `LIMITS`(동시 실행·하루 실행 상한), 가드 규칙.
+- 바뀌지 않는 것: 구독 자체의 한도(CLI가 알려 주는 한도·쿨다운), `LIMITS`의 동시 실행 상한, 가드 규칙. 날짜별 카드 수 제한은 ADR-0045에서 제거했다.
 - 저장: `<O 상태 폴더>/settings.json`의 `dailyBudgetEnabled`. `false`일 때만 꺼짐이고 없거나 잘못된 값은 켜짐이다. 비율(`dailyBudgetPercent`)은 꺼도 지우지 않는다. 설정 화면에서는 비율 선택이 스위치 옆에 있고, 꺼져 있으면 비활성으로 보인다.
 - 읽는 곳: `budget::assess_now`가 스위치를 읽어 꺼져 있으면 `Pace::Off`를 돌려준다. 정책 문맥(`policy_context` → `over_budget`), 러너의 카드 시작 직전 확인과 effort 낮춤, `o budget`, 앱·개발 서버의 `/budget`이 모두 이 한 곳을 거치므로 앱·개발 API·CLI가 같은 답을 낸다.
 - CLI: `o budget --on|--off`. 앱: Tauri `budget_set_enabled`, 개발 서버 `POST /api/budget/enabled?value=on|off`.

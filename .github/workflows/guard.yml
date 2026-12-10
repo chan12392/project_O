@@ -1,23 +1,133 @@
 name: guard
 
-# Each PR is checked once, in the dev profile (an optimized --release build of every test
-# binary took most of the run). Pushes are not checked again: the PR already tested the merge
-# result, and merge-guard.yml flags direct pushes to the protected branches.
+# Every PR gets the full checks, in the dev profile (an optimized --release build of every test
+# binary took most of the run). No step is skipped because the merge result equals the head:
+# that never proved the head itself passed, and test_2 can hold PRs that were each checked alone
+# but never together (ADR-0038). Pushes are not checked here; merge-guard.yml flags direct
+# pushes to the protected branches, and release.yml calls this workflow before it publishes.
 on:
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
-# A newer push to the same PR replaces the run still going.
+# A newer push to the same PR replaces the run still going. The calling workflow's name is part
+# of the group, so a release's call never cancels (or waits on) a PR run.
 concurrency:
-  group: guard-${{ github.event.pull_request.number || github.ref }}
+  group: guard-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 # Read-only token: these jobs only check out and inspect.
 permissions:
   contents: read
 
+# Job layout (ADR-0050 rev 1):
+#   audit   - verdicts from the base branch's tools (o scan, licenses, supply chain) on the PR's
+#             files as committed. Nothing from the PR is built, installed or run on this runner,
+#             and a PR tree with Cargo, rustup or npm project settings is refused.
+#   linux   - the PR's own Linux tests, clippy and UI checks, on a separate runner.
+#   policy  - the required check: passes only when both audit and linux passed, so an advisory
+#             never skips the Linux tests and a test run never touches the supply-chain verdict.
+#   windows - the Windows build and tests.
 jobs:
-  policy:
+  audit:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: 기준 브랜치의 검사기·잠금 파일 보존
+        run: |
+          cargo build --locked -p o-cli --target-dir "$RUNNER_TEMP/project-o-policy"
+          mkdir -p "$RUNNER_TEMP/project-o-license/scripts" "$RUNNER_TEMP/project-o-license/app"
+          cp scripts/check-licenses.mjs "$RUNNER_TEMP/project-o-license/scripts/"
+          # The supply-chain checker comes only from the base. A base without one fails the
+          # verdict step below; the PR's copy is never run.
+          if test -f scripts/check-dependencies.py; then
+            cp scripts/check-dependencies.py "$RUNNER_TEMP/project-o-dependencies.py"
+          fi
+          mkdir -p "$RUNNER_TEMP/project-o-base-deps/app" "$RUNNER_TEMP/project-o-base-deps/scripts" "$RUNNER_TEMP/project-o-base-deps/tests/glib-variant"
+          for file in Cargo.lock tests/glib-variant/Cargo.lock package.json package-lock.json app/package.json app/package-lock.json scripts/prepare-grafly.ps1; do
+            if test -f "$file"; then
+              cp "$file" "$RUNNER_TEMP/project-o-base-deps/$file"
+            fi
+          done
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: 프로바이더 정책 검사 (o scan)
+        run: '"$RUNNER_TEMP/project-o-policy/debug/o" scan --all'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: 라이선스 검사
+        run: |
+          cp app/package-lock.json "$RUNNER_TEMP/project-o-license/app/"
+          cp THIRD_PARTY_LICENSES.txt "$RUNNER_TEMP/project-o-license/"
+          node "$RUNNER_TEMP/project-o-license/scripts/check-licenses.mjs"
+      # The checker runs cargo metadata and npm audit in this tree, and those read project
+      # settings from the working folder: .cargo/config(.toml) (rustc, wrappers, source
+      # replacement), rust-toolchain(.toml) (a custom toolchain path) and .npmrc (registry,
+      # scripts). The repository has none, so none is accepted anywhere in the tree: a `.cargo`
+      # entry itself (a directory symlink is one Git entry) or anything under it. npm also prefers
+      # npm-shrinkwrap.json over the package-lock.json the checker compares, so that is refused in
+      # the two audited folders. The refusal runs first in the verdict step and stops it, and a
+      # failed listing stops it too. The verdict then reads only the committed manifests and
+      # lockfiles plus the runner's own user-level settings, which the PR cannot write: nothing
+      # from the PR runs on this runner.
+      - name: npm·Rust 공급망 판정 (통합 PR은 신규 경보·무결성 차단, 승격·릴리스는 전체 차단)
+        if: ${{ !cancelled() }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          tracked=$(git ls-files)
+          found=$(printf '%s\n' "$tracked" | grep -E '(^|/)(\.cargo(/|$)|\.npmrc$|rust-toolchain(\.toml)?$)|^(app/)?npm-shrinkwrap\.json$' || test $? -eq 1)
+          if [ -n "$found" ]; then
+            echo "::error::공급망 판정은 PR 트리의 Cargo·rustup·npm 프로젝트 설정과 npm-shrinkwrap.json을 받지 않습니다. 빼거나 ADR로 허용 규칙을 정합니다: $(echo $found)"
+            exit 1
+          fi
+          base="$RUNNER_TEMP/project-o-base-deps"
+          checker="$RUNNER_TEMP/project-o-dependencies.py"
+          if ! test -f "$checker"; then
+            # The checker comes only from the base, never from the PR or its head branch. A base
+            # that predates ADR-0050 (test_1, test_1_hotfix, main, main_hotfix on 2026-11-26)
+            # fails here; the owner merges that one promotion PR per branch with the admin
+            # bypass, after which the base carries the checker.
+            echo "::error::기준 브랜치($BASE_REF)에 신뢰된 공급망 검사기(scripts/check-dependencies.py)가 없습니다. PR의 검사기로 대신 판정하지 않습니다. 검사기를 처음 들여오는 승격 PR이면 대표가 linux·windows 결과를 확인하고 관리자 권한으로 병합합니다(ADR-0050 개정 1)."
+            exit 1
+          fi
+          if ! grep -q -- '--allow-base-advisories' "$checker"; then
+            # The base checker predates the base/PR comparison (it reads only its first
+            # argument). Run it in its own strict mode and say so, instead of passing options
+            # it would silently ignore.
+            echo "::warning::LEGACY: 기준 브랜치의 공급망 검사기가 기준·PR 경보 구분을 지원하지 않아 전체 엄격 검사로 판정합니다(비교 모드 미실행)."
+            echo "- 공급망 판정: LEGACY (기준 검사기, 전체 엄격, 비교 모드 미실행)" >> "$GITHUB_STEP_SUMMARY"
+            python "$checker" "$GITHUB_WORKSPACE"
+            exit $?
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            case "$BASE_REF" in
+              test_1 | test_1_hotfix | main | main_hotfix) args=(--base "$base") ;;
+              *) args=(--base "$base" --allow-base-advisories) ;;
+            esac
+          else
+            args=()
+          fi
+          echo "- 공급망 판정: 기준 검사기, 인자 ${args[*]:-(없음: 전체 엄격)}" >> "$GITHUB_STEP_SUMMARY"
+          python "$checker" "$GITHUB_WORKSPACE" "${args[@]}"
+
+  linux:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -26,43 +136,89 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          fetch-depth: 2
-      - name: 이미 검사한 내용인지 확인
-        id: same
-        # Only trusted team branches may reuse their head's prior checks.
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["test_2", "test_1_hotfix", "test_1", "main_hotfix"]'), github.head_ref)
-        run: |
-          if git diff --quiet HEAD^2 HEAD; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::병합 결과가 ${GITHUB_HEAD_REF}와 같아 이미 검사한 내용입니다. 무거운 검사를 건너뜁니다."
-          fi
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        if: steps.same.outputs.skip != 'true'
         with:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: steps.same.outputs.skip != 'true'
-      - name: 프로바이더 정책 검사 (o scan)
-        if: steps.same.outputs.skip != 'true'
-        run: cargo run --quiet -p o-cli -- scan --all
-      - name: Rust 테스트·lint
-        if: steps.same.outputs.skip != 'true'
-        run: |
-          # The desktop shell (crate project-o) needs WebView system libraries that the CI image lacks.
-          # Every failing test binary is reported, not only the first.
-          cargo test --workspace --exclude project-o --no-fail-fast
-          cargo clippy --workspace --all-targets --exclude project-o -- -D warnings
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
+      - name: Linux glib 포인터 회귀 검사 (일반·최적화)
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libglib2.0-dev
+          cargo test --locked --manifest-path tests/glib-variant/Cargo.toml
+          CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --locked --manifest-path tests/glib-variant/Cargo.toml
+      - name: Rust 테스트·lint
+        run: |
+          # The desktop shell (crate project-o) needs WebView system libraries that the Linux
+          # image lacks; the windows job below builds and tests it.
+          # Every failing test binary is reported, not only the first. --locked: a manifest that
+          # no longer matches the committed Cargo.lock fails instead of rewriting it.
+          cargo test --locked --workspace --exclude project-o --no-fail-fast
+          cargo clippy --locked --workspace --all-targets --exclude project-o -- -D warnings
       - name: 화면 로직 테스트·타입 검사
-        if: steps.same.outputs.skip != 'true'
         run: |
           npm ci --ignore-scripts
           npm ci --ignore-scripts --prefix app
           npm test
           npm run check
           npx tsc --noEmit -p app
-      - name: 라이선스 검사
-        run: npm run check:licenses
+      - name: 공급망 검사기 단위 테스트
+        run: npm run test:dependencies
+
+  # The required check. It runs nothing from the PR, so it is always evaluated: for a fork PR, a
+  # cancelled run and a failure alike. GitHub counts a skipped required check as satisfied, so
+  # this job must never be skipped itself. It passes only when audit and linux both succeeded;
+  # skipped (a fork PR), cancelled or failed is a failing policy.
+  policy:
+    if: ${{ always() }}
+    needs: [audit, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 기준 판정(audit)·Linux 테스트(linux) 결과 확인
+        env:
+          AUDIT: ${{ needs.audit.result }}
+          LINUX: ${{ needs.linux.result }}
+        run: |
+          echo "audit=$AUDIT linux=$LINUX"
+          if [ "$AUDIT" != "success" ] || [ "$LINUX" != "success" ]; then
+            echo "::error::policy는 audit과 linux가 모두 성공해야 통과합니다 (audit=$AUDIT, linux=$LINUX)."
+            exit 1
+          fi
+
+  # The Windows build: the Tauri shell (project-o) and the Windows-only code (job objects,
+  # process containment, the fake-provider runner tests) compile and run only here.
+  windows:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        # bash stops at the first failing command; the pwsh wrapper only checks the last one.
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: 화면 빌드 (Tauri 크레이트가 app/dist를 싣는다)
+        run: |
+          npm ci --ignore-scripts
+          npm ci --ignore-scripts --prefix app
+          npm run build --prefix app
+      - name: Rust 테스트 (Windows, 데스크톱 셸 포함)
+        run: cargo test --locked --workspace --no-fail-fast
+      - name: Rust lint (Windows, 데스크톱 셸 포함)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings

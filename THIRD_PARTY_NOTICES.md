@@ -1,5 +1,15 @@
 # Third-party notices
 
+## Bundled Grafly and Node.js
+
+The Windows installer includes [Grafly](https://github.com/chan12392/grafly) at commit
+`a4c0349dc3138577da6bd95c2fcc8f42baf64f02` and the builder's Node.js runtime.
+The installed `grafly/` directory includes Grafly's MIT license and notices, the
+Node.js license, and each installed npm package's metadata and distributed license files.
+The `standardwebhooks` npm package declares MIT but omits a license file; the source
+repository's MIT library license (`libraries/LICENSE`, Copyright Svix) at the package's
+`gitHead` is included separately in that directory.
+
 ## Orca
 
 project_O's app UI follows Orca's design system. Copied or adapted from

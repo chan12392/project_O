@@ -33,12 +33,6 @@ export interface Settings {
   motion: Motion;
   start: StartScreen;
   closeAction: CloseAction;
-  /**
-   * project_O 프로필 사용 (ADR-0013): cards and the lead run with Project O's clean agent profiles
-   * (true), or with the person's own CLI setup (false). The key is the one Settings → 깨끗한
-   *에이전트 and the token switch saved before, so each person's choice carries over unchanged.
-   */
-  clean: boolean;
   /** A desktop notification when a watched card finishes while the window is in the background. */
   notify: boolean;
   /** A desktop notification and a flashing taskbar button when the lead or a card asks the person something (on by default). */
@@ -64,7 +58,6 @@ export const DEFAULTS: Settings = {
   motion: "system",
   start: "last",
   closeAction: "ask",
-  clean: true,
   notify: false,
   notifyQuestions: true,
   leadAgent: "claude",
@@ -88,7 +81,7 @@ function load(): Settings {
       motion: pick(s.motion, ["system", "reduce", "full"], DEFAULTS.motion),
       start: pick(s.start, ["last", "onboarding"], DEFAULTS.start),
       closeAction: pick(s.closeAction, ["ask", "tray", "quit"], DEFAULTS.closeAction),
-      clean: typeof s.clean === "boolean" ? s.clean : DEFAULTS.clean,
+      // An older "clean" (project_O 프로필 사용) is left out: the profile is gone (ADR-0052).
       notify: typeof s.notify === "boolean" ? s.notify : DEFAULTS.notify,
       notifyQuestions: typeof s.notifyQuestions === "boolean" ? s.notifyQuestions : DEFAULTS.notifyQuestions,
       sessions: typeof s.sessions === "boolean" ? s.sessions : undefined,

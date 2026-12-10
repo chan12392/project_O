@@ -28,8 +28,8 @@ export interface MenuGroup {
 }
 
 /**
- * A small upward menu of radio choices in groups (the composer's agent·model·effort and
- * run profile pickers). Arrow keys move between choices, Home/End jump, Escape or a press
+ * A small upward menu of radio choices in groups (the composer's agent·model·effort
+ * picker). Arrow keys move between choices, Home/End jump, Escape or a press
  * outside closes it and focus returns to the trigger. Choosing keeps it open only
  * when `stayOpen` says so (picking an agent, then its model and effort). The menu is never
  * taller than `MENU_MAX` (and the window): a `scroll` group scrolls inside it with a visible

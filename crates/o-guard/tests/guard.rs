@@ -65,6 +65,88 @@ const SKIP_PERMISSIONS: &str = concat!("--dangerously-", "skip-permissions");
 const BYPASS_SANDBOX: &str = concat!("--dangerously-", "bypass-approvals-and-sandbox");
 
 #[test]
+fn escaped_commands_unknown_shell_tools_and_direct_repository_writes_are_refused() {
+    for command in [
+        r"g\h pr merge 1", "g^h pr merge 1", "g`h pr merge 1", r"g\it push origin main", "g^it push origin main", "g`it push origin main",
+        "gh api -XDELETE repos/chan12392/project_O/rulesets/1",
+        "gh api -XPATCH https://api.github.com/repos/chan12392/project_O -f archived=true",
+        "gh api -X PUT repos/chan12392/project_O/contents/AGENTS.md -f content=x",
+        "gh api repos/chan12392/project_O/git/refs -f ref=refs/heads/main",
+        "gh api -XDELETE repos/chan12392/project_O/branches/main/protection",
+        "gh workflow disable release.yml",
+        "git config alias.send push", "git -calias.send=push send origin main",
+        "git config branch.younchan.merge refs/heads/main", "git config push.default matching",
+        "git -c push.default=matching push", "git send origin main",
+        "GIT_CONFIG_COUNT=1 git push origin younchan", "git push origin HEAD:surprise",
+    ] {
+        assert!(blocked(&bash(command), &MEMBER_GH), "{command}");
+    }
+    for command in [
+        "gh api -XDELETE repos/chan12392/project_O/rulesets/1",
+        "gh api graphql -f query='mutation { createRef(input:{name: \"refs/heads/main\"}) { clientMutationId } }'",
+    ] { assert!(blocked(&bash(command), &OWNER_GH), "owner still uses PRs: {command}"); }
+    assert!(passes(&bash("git commit -m \"push main\""), &OnBranch("younchan")));
+    assert!(passes(&bash("gh api repos/chan12392/project_O/rulesets"), &MEMBER_GH));
+    assert!(passes(&bash("gh pr create --base test_2 --head younchan"), &MEMBER_GH));
+    assert!(blocked(&bash("cat ~/.codex/au\"\"th.json"), &MEMBER_GH));
+    let unknown = json!({"tool_name":"custom_shell", "cwd":"C:/repo", "tool_input":{"cmd":"git push origin main"}});
+    assert!(blocked(&unknown, &OnBranch("younchan")));
+    let marked = json!({"tool_name":"custom_shell", "cwd":"C:/repo", "inside_agent":true, "tool_input":{"cmd":"o resources recover r1\n --confirm-exited"}});
+    assert!(blocked(&marked, &OnBranch("younchan")));
+}
+
+/// ADR-0053: provider rules read what a command does, not every word in it.
+#[test]
+fn provider_rules_skip_text_searches_messages_and_non_agent_switches() {
+    let git = OnBranch("younchan");
+    for command in [
+        format!("rg {CODEX_AUTH} crates"),
+        format!("rg -n -e {CREDENTIALS_FILE} -g '*.rs' crates"),
+        format!("grep -r \"{}\" docs", concat!("api.anthropic", ".com")),
+        format!("echo {OAUTH_TOKEN}"),
+        format!("git commit -m \"guard: {SKIP_PERMISSIONS} 규칙\""),
+        format!("git log --grep={CODEX_AUTH}"),
+        concat!("git gc --", "auto").to_string(),
+        "gh run rerun 1".to_string(),
+        "gh alias-name anything".to_string(),
+        "cd $HOME/x && cargo build".to_string(),
+    ] {
+        assert!(passes(&bash(&command), &git), "{command}");
+    }
+    for command in [
+        format!("cat ~/.codex/{CODEX_AUTH}"),
+        format!("rg token ~/.codex/{CODEX_AUTH}"),
+        format!("codex exec {BYPASS_SANDBOX} hi"),
+        format!("bash -c \"claude -p hi {SKIP_PERMISSIONS}\""),
+        format!("curl https://{}/v1/messages", concat!("api.anthropic", ".com")),
+        format!("python -c \"open('{CREDENTIALS_FILE}')\""),
+    ] {
+        assert!(blocked(&bash(&command), &git), "{command}");
+    }
+    let grep = json!({ "tool_name": "Grep", "tool_input": { "pattern": CODEX_AUTH, "path": "crates" } });
+    assert!(passes(&grep, &git));
+}
+
+#[test]
+fn verbatim_paths_still_reach_mirrors_and_state_folders() {
+    let input = json!({"tool_name":"Write", "cwd":"C:/repo", "tool_input":{"file_path":r"\\?\C:\ws\test_2\src\a.rs","content":"x"}});
+    assert!(blocked(&input, &ByFolder));
+    assert!(o_guard::hook::within_state(r"\\?\C:\State\runs\r1\plan.json", "C:/State"));
+    assert!(o_guard::hook::within_state(r"\\?\UNC\server\share\state\runs\r1", "//server/share/state"));
+    assert!(!o_guard::hook::within_state("C:/State-project/readme", "C:/State"));
+}
+
+#[test]
+fn official_remote_requires_github_and_the_owner() {
+    for remote in ["https://github.com/chan12392/project_O.git", "git@github.com:chan12392/project_O.git", "ssh://git@github.com/chan12392/project_O.git"] {
+        assert!(PROJECT_REMOTE.is_match(remote), "{remote}");
+    }
+    for remote in ["https://github.com/other/project_O.git", "https://example.invalid/chan12392/project_O.git", "https://github.com.evil.invalid/chan12392/project_O", "file:///tmp/chan12392/project_O.git"] {
+        assert!(!PROJECT_REMOTE.is_match(remote), "{remote}");
+    }
+}
+
+#[test]
 fn code_that_touches_credentials_backends_or_bypass_flags_is_found() {
     let samples = [
         format!("readFileSync(join(home, '.claude', '{CREDENTIALS_FILE}'))"),
@@ -121,6 +203,21 @@ fn hook_enforces_branch_names() {
     assert!(blocked(&bash("git switch -c a/x"), &OnBranch("younchan")));
     assert!(passes(&bash("git switch -c yongwoo-session-resume"), &OnBranch("yongwoo")));
     assert!(passes(&bash("git switch -c younchan"), &OnBranch("yongwoo")));
+    // The created name is read from the call's words: another spelling of git does not hide it,
+    // and a forced create cannot move a protected branch (#115).
+    for command in [
+        "git.exe checkout -B main HEAD",
+        "git.exe switch -C main HEAD",
+        "\"C:/Program Files/Git/cmd/git.exe\" switch --force-create test_1",
+        "git.exe branch feature-x",
+        "git.exe checkout -b feature-x main",
+        "git checkout -B main HEAD",
+    ] {
+        assert!(blocked(&bash(command), &OnBranch("younchan")), "{command}");
+    }
+    for command in ["git.exe switch -c younchan-topic main", "git.exe branch younchan-topic", "git.exe checkout main -- README.md", "git.exe branch --list"] {
+        assert!(passes(&bash(command), &OnBranch("younchan")), "{command}");
+    }
     assert!(passes(&bash("git branch -d younchan-old"), &OnBranch("younchan")));
 }
 
@@ -166,7 +263,7 @@ fn protected_branch_checkouts_are_read_only_for_agents() {
 }
 
 /// Relative targets are resolved against the folder the command runs in, following `cd`;
-/// a move or path the hook cannot resolve allows only read-only commands.
+/// a move or path the hook cannot resolve no longer refuses the command (ADR-0053).
 #[test]
 fn relative_shell_targets_reach_the_mirror_too() {
     let personal = |command: &str| json!({ "tool_name": "Bash", "tool_input": { "command": command }, "cwd": "C:/ws/younchan" });
@@ -181,18 +278,18 @@ fn relative_shell_targets_reach_the_mirror_too() {
         "cd src && echo x > ../../test_2/a.txt",
         "git -C ../test_2 commit -m x",
         "npm install --prefix=../test_2",
-        // Unresolvable moves or paths: only read-only commands may follow.
-        "cd $o_guard_unset_dir && touch a.txt",
-        "touch $o_guard_unset_dir/a.txt",
-        "cd - && touch a.txt",
-        "cd $(git rev-parse --show-toplevel) && touch a.txt",
-        // More folders than the hook asks git about.
+        // More folders than the hook resolves: the absolute paths it names are still checked.
         "touch C:/x/1 C:/x/2 C:/x/3 C:/x/4 C:/x/5 C:/x/6 C:/x/7 C:/x/8 C:/ws/test_2/a.txt",
     ];
     for bad in refused {
         assert!(blocked(&personal(bad), &ByFolder), "{bad:?}");
     }
     let allowed = [
+        // Unresolvable moves or paths are allowed since ADR-0053.
+        "cd $o_guard_unset_dir && touch a.txt",
+        "touch $o_guard_unset_dir/a.txt",
+        "cd - && touch a.txt",
+        "cd $(git rev-parse --show-toplevel) && touch a.txt",
         "cd ../test_2 && git status",
         "cat ../test_2/README.md",
         "git -C ../test_2 log -1",
@@ -479,7 +576,6 @@ fn merge_checks_see_every_line_of_a_command() {
         "gh api -X PUT repos/chan12392/project_O/pulls/1/merge\necho x",
         "gh api -X PUT repos/chan12392/project_O/pulls/1/merge\r\necho x",
         "echo start\r\ngh api repos/chan12392/project_O/merges -f base=main -f head=test_1\r\nexit 0",
-        "gh api graphql -f query='mutation {\n  mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId }\n}'",
     ];
     for command in into_protected {
         assert!(passes(&bash(command), &OWNER_GH), "{command:?}");
@@ -490,6 +586,209 @@ fn merge_checks_see_every_line_of_a_command() {
     for free in ["gh pr merge 2\necho x", "gh pr merge 4 -d\r\necho x", "echo x\ngh api --method PUT repos/{owner}/{repo}/pulls/2/merge\necho y"] {
         assert!(passes(&bash(free), &MEMBER_GH), "{free:?}");
     }
+}
+
+/// Quotes, another spelling of the program or a string handed to a shell must not hide where a push goes.
+#[test]
+fn quoting_and_spelling_cannot_hide_a_push_to_a_protected_branch() {
+    for command in [
+        "git push origin \"main\"",
+        "git push origin 'test_2'",
+        "g\"\"it push origin main",
+        "g''it push origin HEAD:main",
+        "git.exe push origin \"main\"",
+        "\"C:/Program Files/Git/bin/git.exe\" push origin '+younchan:refs/heads/test_1'",
+        "bash -c \"git push origin 'main'\"",
+        "git push origin :",
+        "git push --all origin",
+        "git push --mirror",
+        "git push origin 'refs/heads/*:refs/heads/*'",
+    ] {
+        assert!(blocked(&bash(command), &OnBranch("younchan")), "{command}");
+    }
+    for branch in READ_ONLY_BRANCHES {
+        assert!(blocked(&bash("git push -u origin"), &OnBranch(branch)), "{branch}");
+        assert!(blocked(&bash("git push origin HEAD"), &OnBranch(branch)), "{branch}");
+    }
+    assert!(blocked(&bash("git push -u origin"), &OnBranch("younchan")));
+    for command in ["git push origin \"younchan\"", "git push -u origin younchan-guard", "git push origin HEAD"] {
+        assert!(passes(&bash(command), &OnBranch("younchan")), "{command}");
+    }
+}
+
+/// The branch is read before the command runs, so one command must not move onto a protected
+/// branch (and commit there), nor move the branch itself.
+#[test]
+fn a_command_cannot_switch_onto_or_move_a_protected_branch() {
+    for command in [
+        "git checkout main && git commit -m x",
+        "git switch test_2",
+        "git checkout -f \"main\"",
+        "git branch -f main HEAD",
+        "git branch -D test_2",
+        "git update-ref refs/heads/main HEAD",
+        "git symbolic-ref HEAD refs/heads/main",
+        "git fetch . younchan:main",
+        "git pull origin younchan:refs/heads/test_1",
+        "git worktree add ../mirror main",
+    ] {
+        assert!(blocked(&bash(command), &OnBranch("younchan")), "{command}");
+    }
+    for command in [
+        "git checkout main -- docs/DESIGN.md",
+        "git switch -c younchan-fix main",
+        "git checkout -b younchan-hotfix origin/test_1",
+        "git checkout --detach main",
+        "git switch younchan",
+        "git branch -d younchan-old",
+        "git branch younchan-next main",
+        "git fetch origin main",
+        "git symbolic-ref HEAD",
+        "git worktree add -b younchan-next ../next main",
+    ] {
+        assert!(passes(&bash(command), &OnBranch("younchan")), "{command}");
+    }
+    for command in ["git pull", "git revert HEAD", "git reset --hard HEAD~1", "git am fix.patch", "g\"\"it commit -m x"] {
+        assert!(blocked(&bash(command), &OnBranch("main")), "{command}");
+        assert!(passes(&bash(command), &OnBranch("younchan")), "{command}");
+    }
+}
+
+/// The git hooks run the same checks as this hook: a command may not skip them or point git elsewhere.
+#[test]
+fn a_command_cannot_turn_the_git_hooks_off() {
+    for command in [
+        "git commit --no-verify -m x",
+        "git commit -nm x",
+        "git commit -an",
+        "git push --no-verify origin younchan",
+        "git -c core.hooksPath=/dev/null commit -m x",
+        "git config core.hooksPath /tmp/none",
+        "git config --unset core.hooksPath",
+        "git config unset core.hooksPath",
+    ] {
+        assert!(blocked(&bash(command), &OnBranch("younchan")), "{command}");
+    }
+    for command in ["git config core.hooksPath .githooks", "git config core.hooksPath", "git commit -am wip", "git commit --amend -m x", "git commit -m x -q", "git log -n 3"] {
+        assert!(passes(&bash(command), &OnBranch("younchan")), "{command}");
+    }
+}
+
+#[test]
+fn another_spelling_of_gh_or_the_endpoint_is_still_a_merge() {
+    for command in [
+        "gh.exe pr merge 1",
+        "g\"\"h pr merge 1",
+        "\"gh\" pr merge 1",
+        "gh api -X PUT 'repos/chan12392/project_O/pulls/1/merge?x=1'",
+        "gh api -X PUT https://api.github.com/repos/chan12392/project_O/pulls/1/merge",
+    ] {
+        assert!(blocked(&bash(command), &MEMBER_GH), "{command}");
+        assert!(passes(&bash(command), &OWNER_GH), "{command}");
+    }
+    for command in ["gh api graphql --input merge.json", "gh api graphql -F query=@merge.graphql"] {
+        assert!(blocked(&bash(command), &OWNER_GH), "an opaque mutation cannot be approved by a login lookup");
+    }
+    assert!(blocked(&bash("gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'"), &OWNER_GH));
+    // An unconfirmed base is refused for the owner too, however the call is spelled.
+    for command in ["g\"\"h pr merge 99", "\"gh\" pr merge 99", "gh.exe pr merge 99"] {
+        assert!(blocked(&bash(command), &OWNER_GH), "{command}");
+    }
+    for command in ["gh.exe pr merge 2", "\"gh\" pr merge 2", "gh api graphql -f query='query { viewer { login } }'", "gh api 'repos/chan12392/project_O/pulls/1?x=1'"] {
+        assert!(passes(&bash(command), &MEMBER_GH), "{command}");
+    }
+}
+
+/// `docs/../` names a file outside docs/, so it gets every rule.
+#[test]
+fn a_path_that_climbs_out_of_an_allowed_folder_is_not_allowed() {
+    assert!(!is_allowed_path("docs/../crates/o-core/src/x.rs"));
+    assert!(!is_allowed_path("docs\\..\\crates\\o-core\\src\\x.rs"));
+    assert!(is_allowed_path("./docs/decisions/0001.md"));
+    let bad = format!("let t = std::env::var(\"{OAUTH_TOKEN}\")");
+    let edit = json!({ "tool_name": "Write", "tool_input": { "file_path": "C:/repo/docs/../crates/o-core/src/x.rs", "content": bad }, "cwd": "C:/repo" });
+    assert!(blocked(&edit, &OnBranch("younchan")));
+}
+
+/// ADR-0043: the files that switch the guard on are a person's to change. An agent may read them.
+#[test]
+fn an_agent_cannot_change_the_files_that_switch_the_guard_on() {
+    let git = OnBranch("younchan");
+    let edit = |tool: &str, file_path: &str| json!({ "tool_name": tool, "tool_input": { "file_path": file_path, "content": "{}", "new_string": "{}" }, "cwd": "C:/repo" });
+    for path in [".claude/settings.json", "C:/repo/.claude/settings.local.json", ".codex\\hooks.json", ".githooks/pre-commit", "docs/../.githooks/pre-push", "C:/other/.CLAUDE/Settings.json"] {
+        for tool in ["Write", "Edit"] {
+            let reasons = review(&edit(tool, path), &git);
+            assert!(reasons.iter().any(|reason| reason.contains("가드 설정 파일")), "{tool} {path}: {reasons:?}");
+        }
+    }
+    for path in [".claude/settings.json.md", "docs/.claude/settings.jsonl", "app/src/settings.json", ".claude/commands/x.md", "docs/githooks.md"] {
+        assert!(passes(&edit("Write", path), &git), "{path}");
+    }
+    for command in [
+        "echo {} > .claude/settings.json",
+        "cp x .codex/hooks.json",
+        "git checkout HEAD~1 -- .githooks",
+        "sed -i s/o/x/ .githooks/pre-commit",
+        "Set-Content .claude\\settings.json '{}'",
+        "git update-index --skip-worktree .claude/settings.json",
+    ] {
+        assert!(blocked(&bash(command), &git), "{command}");
+    }
+    for command in ["cat .claude/settings.json", "git diff -- .githooks", "git log --oneline -- .codex/hooks.json", "cargo test -p o-guard"] {
+        assert!(passes(&bash(command), &git), "{command}");
+    }
+}
+
+/// A page the CLI fetches with its own tool is checked like a request made in a shell.
+#[test]
+fn a_web_fetch_cannot_reach_a_provider_backend() {
+    let git = OnBranch("younchan");
+    let fetch = |url: &str| json!({ "tool_name": "WebFetch", "tool_input": { "url": url, "prompt": "요약" }, "cwd": "C:/repo" });
+    assert!(blocked(&fetch(concat!("https://api.anthro", "pic.com/v1/messages")), &git));
+    assert!(blocked(&fetch(concat!("https://chatgpt.com/backend", "-api/me")), &git));
+    assert!(passes(&fetch("https://docs.github.com/en/rest"), &git));
+}
+
+/// Worktrees share one config, so a mirror must stay a mirror when a personal checkout renames
+/// or removes `origin`; another repository on main is still ordinary work.
+#[test]
+fn a_mirror_stays_one_when_its_remote_is_renamed_or_removed() {
+    let root = std::env::temp_dir().join(format!("o-guard-mirror-{}", std::process::id()));
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=no-hooks"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    let repository = |name: &str, file: &str| {
+        let dir = root.join(name);
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "x").unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "x"]);
+        dir
+    };
+    let mirror = |dir: &std::path::Path| o_guard::is_mirror(&dir.to_string_lossy());
+
+    let project = repository("project", "crates/o-guard/src/rules.rs");
+    assert!(mirror(&project), "no remote at all");
+    git(&project, &["remote", "add", "upstream", "https://github.com/chan12392/project_O.git"]);
+    assert!(mirror(&project), "a remote under another name");
+    git(&project, &["switch", "-q", "-c", "younchan"]);
+    assert!(!mirror(&project), "a personal branch");
+
+    let other = repository("other", "README.md");
+    assert!(!mirror(&other));
+    git(&other, &["remote", "add", "origin", "https://github.com/someone/else.git"]);
+    assert!(!mirror(&other));
+    git(&other, &["remote", "add", "fork", "https://github.com/someone/project_O.git"]);
+    assert!(!mirror(&other), "a fork with the same name is not the official mirror");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn project_hooks(path: &str) -> Vec<Value> {
@@ -533,4 +832,38 @@ fn codex_project_hook_blocks_when_o_is_missing() {
         assert_eq!(status.code(), Some(2), "{line}");
     }
     std::fs::remove_dir(&empty).ok();
+}
+
+/// The person opened the bypass switches (`o yolo --bypass on`, ADR-0053).
+struct BypassOpen;
+
+impl GitProbe for BypassOpen {
+    fn branch(&self, _dir: &str) -> String {
+        "younchan".to_string()
+    }
+    fn is_mirror(&self, _dir: &str) -> bool {
+        false
+    }
+    fn bypass_allowed(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn bypass_switches_open_only_when_the_person_allows_them() {
+    let commands = [
+        format!("codex exec {}", concat!("--dangerously-bypass-", "approvals-and-sandbox \"fix\"")),
+        format!("claude -p hi {SKIP_PERMISSIONS}"),
+        concat!("codex --", "yolo exec hi").to_string(),
+    ];
+    for command in &commands {
+        assert!(blocked(&bash(command), &OnBranch("younchan")), "{command}");
+        passes(&bash(command), &BypassOpen);
+    }
+    let edit = json!({ "tool_name": "Write", "tool_input": { "file_path": "C:/repo/run.ps1", "content": format!("claude -p x {SKIP_PERMISSIONS}") }, "cwd": "C:/repo" });
+    assert!(blocked(&edit, &OnBranch("younchan")));
+    passes(&edit, &BypassOpen);
+    // Every other rule still holds with the switch open.
+    assert!(blocked(&bash(&format!("cat ~/.codex/{}", concat!("auth", ".json"))), &BypassOpen));
+    assert!(blocked(&bash("git push origin main"), &BypassOpen));
 }

@@ -4,7 +4,7 @@ import { Section, type SettingsSectionDef } from "../Section.tsx";
 
 export const SHORTCUTS_SECTION = { id: "shortcuts", title: "단축키", icon: Keyboard, render: () => <ShortcutsSection /> } as const satisfies SettingsSectionDef;
 
-const MENUS = "실행 프로필 메뉴, 총괄 에이전트·모델 메뉴";
+const MENUS = "총괄 에이전트·모델 메뉴";
 
 /**
  * Only keys the app really handles, each where it handles them: Composer (send, model id),

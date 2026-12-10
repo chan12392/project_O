@@ -1,12 +1,20 @@
 import { Check, CircleAlert, CircleDashed, Download, ExternalLink, LogIn, RefreshCw, Terminal } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { canLead } from "../../../../src/core/lead.ts";
 import { useAgentCheck } from "../../data/agents.ts";
-import type { ActionResult, AgentId, AgentStatus, Backend } from "../../platform/backend/index.ts";
+import { errorText } from "../../lib/format.ts";
+import type { ActionResult, AgentId, AgentStatus, Backend, BillingMode } from "../../platform/backend/index.ts";
 import { BUTTON_PRIMARY, BUTTON_SECONDARY } from "../../ui/controls.tsx";
 
 type Busy = "install" | "login" | "terminal";
+
+/** What each action says when it could not even start. */
+const START_FAILED: Record<Busy, string> = {
+  install: "설치를 시작하지 못했습니다.",
+  login: "로그인 창을 열지 못했습니다.",
+  terminal: "터미널을 열지 못했습니다.",
+};
 
 interface Note {
   ok: boolean;
@@ -14,33 +22,27 @@ interface Note {
   log?: string;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /** Can lead now (installed, a lead agent, not known to be signed out): the composer's rule too. */
 export const usable = (agent: AgentStatus): boolean => canLead(agent);
 
 /**
  * The agent CLIs' install and sign-in state, through `backend()`: the check every screen
- * shares (once per profile, until "다시 확인"), run again after every action.
+ * shares (once, until "다시 확인"), run again after every action.
  */
-export function useAgents(api: Backend, clean: boolean) {
+export function useAgents(api: Backend) {
   // The check itself is shared with the other screens (data/agents.ts): opening this one does not run it again.
-  const { agents, error, checking, recheck } = useAgentCheck(api, clean);
+  const { agents, error, checking, recheck } = useAgentCheck(api);
   const [busy, setBusy] = useState<Partial<Record<AgentId, Busy>>>({});
   const [notes, setNotes] = useState<Partial<Record<AgentId, Note>>>({});
-
-  useEffect(() => setNotes({}), [clean]);
 
   const act = async (id: AgentId, kind: Busy) => {
     setBusy((b) => ({ ...b, [id]: kind }));
     setNotes((n) => ({ ...n, [id]: undefined }));
     let result: ActionResult;
     try {
-      result = kind === "install" ? await api.install(id) : kind === "terminal" ? await api.openTerminal() : await api.login(id, clean);
+      result = kind === "install" ? await api.install(id) : kind === "terminal" ? await api.openTerminal() : await api.login(id);
     } catch (e) {
-      result = { ok: false, message: kind === "install" ? "설치를 시작하지 못했습니다." : kind === "terminal" ? "터미널을 열지 못했습니다." : "로그인 창을 열지 못했습니다.", log: errorText(e) };
+      result = { ok: false, message: START_FAILED[kind], log: errorText(e) };
     }
     setBusy((b) => ({ ...b, [id]: undefined }));
     setNotes((n) => ({ ...n, [id]: result }));
@@ -66,7 +68,8 @@ export function useAgents(api: Backend, clean: boolean) {
 export type AgentsState = ReturnType<typeof useAgents>;
 
 /** Each CLI with its state and the one next step it needs: install, sign in, or nothing. */
-export function AgentList({ state, showApiKeyWarning = false }: { state: AgentsState; showApiKeyWarning?: boolean }) {
+/** `billingMode` is the saved API billing mode (ADR-0035 개정 1); under `subscription` the warning says the CLI's work will not start. */
+export function AgentList({ state, showApiKeyWarning = false, billingMode }: { state: AgentsState; showApiKeyWarning?: boolean; billingMode?: BillingMode }) {
   const { agents, error, checking } = state;
   if (!agents) {
     if (error)
@@ -111,17 +114,17 @@ export function AgentList({ state, showApiKeyWarning = false }: { state: AgentsS
       )}
       <ul className="divide-y rounded-lg border" aria-busy={checking}>
         {agents.map((agent) => (
-          <AgentRow key={agent.id} agent={agent} busy={state.busy[agent.id]} note={state.notes[agent.id]} state={state} showApiKeyWarning={showApiKeyWarning} />
+          <AgentRow key={agent.id} agent={agent} busy={state.busy[agent.id]} note={state.notes[agent.id]} state={state} showApiKeyWarning={showApiKeyWarning} billingMode={billingMode} />
         ))}
       </ul>
     </div>
   );
 }
 
-function AgentRow({ agent, busy, note, state, showApiKeyWarning }: { agent: AgentStatus; busy?: Busy; note?: Note; state: AgentsState; showApiKeyWarning: boolean }) {
-  const connected = agent.installed && !agent.profileUnsupported && agent.loggedIn === true;
-  const unknown = agent.installed && !agent.profileUnsupported && agent.loggedIn === null;
-  const needsLogin = agent.installed && !agent.profileUnsupported && agent.loggedIn === false;
+function AgentRow({ agent, busy, note, state, showApiKeyWarning, billingMode }: { agent: AgentStatus; busy?: Busy; note?: Note; state: AgentsState; showApiKeyWarning: boolean; billingMode?: BillingMode }) {
+  const connected = agent.installed && agent.loggedIn === true;
+  const unknown = agent.installed && agent.loggedIn === null;
+  const needsLogin = agent.installed && agent.loggedIn === false;
   const version = agent.version ? ` · ${agent.version}` : "";
   const status = busy === "install"
     ? "설치하는 중입니다. 몇 분 걸릴 수 있습니다."
@@ -131,8 +134,6 @@ function AgentRow({ agent, busy, note, state, showApiKeyWarning }: { agent: Agen
         ? "터미널을 여는 중입니다."
       : agent.id === "agy" && agent.installed
         ? `설치됨${version} · 터미널에서 직접 실행`
-      : agent.installed && agent.profileUnsupported
-        ? agent.profileUnsupported
       : connected
         ? `연결됨${version}`
         : unknown
@@ -192,7 +193,9 @@ function AgentRow({ agent, busy, note, state, showApiKeyWarning }: { agent: Agen
         <p role="note" className="mt-2 ml-10 break-words text-xs leading-relaxed text-status-warning-text">
           인증 환경변수가 설정되어 있습니다: {agent.apiKeyEnv.join(", ")}. {agent.id === "claude" && agent.apiKeyEnv.includes("ANTHROPIC_API_KEY")
             ? "Claude의 비대화형 실행(-p)에서 키를 사용하면 구독 대신 API로 과금됩니다."
-            : "CLI의 인증 방식과 과금이 달라질 수 있습니다."} 사용 전 인증 설정을 확인해 주세요.
+            : "CLI의 인증 방식과 과금이 달라질 수 있습니다."} {billingMode === "subscription"
+            ? "구독만 모드라 이 변수가 있는 동안 이 CLI의 작업은 시작하지 않습니다."
+            : "사용 전 인증 설정을 확인해 주세요."}
         </p>
       )}
       {busy && (

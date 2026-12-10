@@ -199,6 +199,7 @@ impl Read for PipeReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::Scratch;
     use std::process::{Child, Command, Stdio};
 
     #[test]
@@ -297,13 +298,14 @@ mod tests {
     fn no_job_unknown_survives_inherited_pipes_closing() {
         use crate::lead::{self, LeadEvent, SendRequest};
         use crate::run::plan::ProviderId;
-        let root = std::env::temp_dir().join(format!("o-lead-no-job-{}", std::process::id()));
+        let scratch = Scratch::new("o-lead-no-job");
+        let root = scratch.path();
         let home = root.join("home");
         let project = root.join("project");
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&project).unwrap();
         let project = project.to_string_lossy();
-        let request = SendRequest { project: &project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], clean: None, fresh: false, yolo: false };
+        let request = SendRequest { project: &project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, yolo: false };
         let spawn = |_: &crate::providers::LaunchSpec, _: &str| {
             let mut command = crate::sys::launch::Launch::new(std::env::current_exe()?);
             command.args(["--exact", "lead::turn_process::tests::child_fixture", "--nocapture"]).env("O_TEST_TURN_PROCESS", "parent");
@@ -335,13 +337,13 @@ mod tests {
     fn child_marker_failure_keeps_unknown_and_never_resumes() {
         use crate::lead::{self, SendRequest};
         use crate::run::plan::ProviderId;
-        let root = std::env::temp_dir().join(format!("o-lead-marker-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap()));
+        let scratch = Scratch::new("o-lead-marker");
+        let root = scratch.path();
         let home = root.join("home");
         let project = root.join("project");
         fs::create_dir_all(&project).unwrap();
         let marker = root.join("child-started");
-        let helper = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("o-handle-owner.exe");
-        assert!(helper.exists());
+        let helper = crate::sys::test_support::handle_owner();
         let output = marker.clone();
         let spawn = move |_: &crate::providers::LaunchSpec, _: &str| {
             let mut launch = crate::sys::launch::Launch::new(std::env::current_exe()?);
@@ -350,7 +352,7 @@ mod tests {
             Ok(launch)
         };
         let project = project.to_string_lossy();
-        let request = SendRequest { project: &project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], clean: None, fresh: false, yolo: false };
+        let request = SendRequest { project: &project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, yolo: false };
         super::super::FAIL_CHILD_MARKER.set(true);
         let result = lead::send(&home, &request, &spawn);
         super::super::FAIL_CHILD_MARKER.set(false);

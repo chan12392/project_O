@@ -50,7 +50,7 @@ async function readRuns(sessions: boolean): Promise<{ runsText: string; usageTex
   return { runsText: await runsRes.text(), usageText: usageRes.ok ? await usageRes.text() : "" };
 }
 
-/** Asks the official CLIs again; undefined when the reading failed. */
+/** Asks the official CLIs again, with the person's own CLI setup the app's runs use (ADR-0052); undefined when the reading failed. */
 async function readFreshUsage(): Promise<UsageReading | undefined> {
   const tauri = window.__TAURI_INTERNALS__;
   if (tauri) return JSON.parse((await tauri.invoke("usage_refresh")) as string) as UsageReading;

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560" role="img" aria-labelledby="title desc">
+  <title id="title">project_O by the numbers</title>
+  <desc id="desc">The repository contains 769 Rust test declarations, 50 architecture decision documents, eight provider-policy patterns, five connected agent CLIs and four Rust workspace crates. Source snapshot from November 29, 2026.</desc>
+  <rect width="1200" height="560" fill="#f4f6fa"/>
+  <g>
+    <g fill="#172131">
+      <text font-family="sans-serif" x="52" y="88" font-size="56" font-weight="700">By the numbers</text>
+      <text font-family="sans-serif" x="1148" y="78" text-anchor="end" font-size="20" fill="#47576c">2026-11-29</text>
+    </g>
+    <path d="M52 122h1096 M553 158v342" fill="none" stroke="#a6b3c4" stroke-width="2"/>
+    <g fill="#244da9">
+      <text font-family="sans-serif" x="42" y="362" font-size="205" font-weight="700" letter-spacing="-7">769</text>
+      <g font-size="53" font-weight="700" text-anchor="end">
+        <text font-family="sans-serif" x="712" y="219" font-size="53" font-weight="700" text-anchor="end">50</text>
+        <text font-family="sans-serif" x="712" y="309" font-size="53" font-weight="700" text-anchor="end">8</text>
+        <text font-family="sans-serif" x="712" y="399" font-size="53" font-weight="700" text-anchor="end">5</text>
+        <text font-family="sans-serif" x="712" y="489" font-size="53" font-weight="700" text-anchor="end">4</text>
+      </g>
+    </g>
+    <text font-family="sans-serif" x="54" y="424" font-size="32" font-weight="700" fill="#172131">Rust test declarations</text>
+    <text font-family="sans-serif" x="55" y="463" font-size="23" fill="#47576c">Counted from source across the workspace.</text>
+    <g font-size="28" fill="#172131">
+      <text font-family="sans-serif" x="752" y="211" font-size="28">Architecture decision files</text>
+      <text font-family="sans-serif" x="752" y="301" font-size="28">Provider-policy patterns</text>
+      <text font-family="sans-serif" x="752" y="391" font-size="28">Connected agent CLIs</text>
+      <text font-family="sans-serif" x="752" y="481" font-size="28">Rust workspace crates</text>
+    </g>
+    <path d="M608 245h540 M608 335h540 M608 425h540" fill="none" stroke="#c1ccd9"/>
+  </g>
+</svg>

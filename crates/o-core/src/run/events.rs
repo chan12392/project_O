@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::policy::Violation;
 use crate::sys::js::ser_num;
-use crate::run::mode::Profile;
 use crate::run::plan::ProviderId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,8 +46,14 @@ pub struct CardInfo {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all_fields = "camelCase")]
 pub enum OEvent {
+    #[serde(rename = "card.fallback")]
+    CardFallback { at: String, card_id: String, from: ProviderId, from_model: Option<String>, target: crate::usage::fallback::Target, reason: String },
+    #[serde(rename = "card.usage.settled")]
+    CardUsageSettled { at: String, card_id: String, #[serde(flatten)] usage: Box<crate::usage::accounting::Settlement> },
     #[serde(rename = "run.start")]
     RunStart { at: String, run_id: String, title: String, project: String, cards: Vec<CardInfo> },
+    #[serde(rename = "run.branch")]
+    RunBranch { at: String, branch: String },
     #[serde(rename = "run.followup")]
     RunFollowup { at: String, source_run_id: String, card_id: String },
     #[serde(rename = "card.queued")]
@@ -68,6 +73,9 @@ pub enum OEvent {
     CardInput { at: String, card_id: String, text: String },
     #[serde(rename = "card.tool")]
     CardTool { at: String, card_id: String, name: String, summary: String },
+    /// A tool call that failed or was refused (ADR-0041): the call as "card.tool" names it, and why.
+    #[serde(rename = "card.tool.error")]
+    CardToolError { at: String, card_id: String, name: String, summary: String, error: String },
     #[serde(rename = "card.limit")]
     CardLimit { at: String, card_id: String, until: String },
     #[serde(rename = "card.end")]
@@ -157,17 +165,22 @@ pub enum OEvent {
     /// budget read again since dispatch). `run.end failed` follows.
     #[serde(rename = "run.blocked")]
     RunBlocked { at: String, run_id: String, violations: Vec<Violation> },
-    /// How the run's cards are set up (project_O 프로필 사용, ADR-0013), right after `run.start`:
-    /// the profile (`project-o` is the clean one `o tokens` groups as clean) and whether the
-    /// shared context is on, and YOLO 모드 (ADR-0014; absent in runs from before it: off).
+    /// How the run's cards are set up (ADR-0013), right after `run.start`: whether the shared
+    /// context is on, and YOLO 모드 (ADR-0014; absent in runs from before it: off). Runs from
+    /// before ADR-0052 also carry a `profile` ("project-o" or "own"), which is kept as written
+    /// so old records round-trip unchanged but never acted on; new runs leave it out.
     #[serde(rename = "run.mode")]
     RunMode {
         at: String,
         run_id: String,
-        profile: Profile,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
         context: bool,
         #[serde(default)]
         yolo: bool,
+        /// Present only for runs started by a user-created schedule.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scheduled: Option<bool>,
     },
 }
 
@@ -175,7 +188,10 @@ impl OEvent {
     /// The `t` tag.
     pub fn kind(&self) -> &'static str {
         match self {
+            OEvent::CardFallback { .. } => "card.fallback",
+            OEvent::CardUsageSettled { .. } => "card.usage.settled",
             OEvent::RunStart { .. } => "run.start",
+            OEvent::RunBranch { .. } => "run.branch",
             OEvent::RunFollowup { .. } => "run.followup",
             OEvent::CardQueued { .. } => "card.queued",
             OEvent::CardStart { .. } => "card.start",
@@ -183,6 +199,7 @@ impl OEvent {
             OEvent::CardMessage { .. } => "card.message",
             OEvent::CardInput { .. } => "card.input",
             OEvent::CardTool { .. } => "card.tool",
+            OEvent::CardToolError { .. } => "card.tool.error",
             OEvent::CardLimit { .. } => "card.limit",
             OEvent::CardEnd { .. } => "card.end",
             OEvent::Msg { .. } => "msg",
@@ -203,9 +220,12 @@ impl OEvent {
 /// What a provider stream line means, before it gets a timestamp and card id.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StreamSignal {
+    SubscriptionLimit { until: String },
     Session { session_id: String },
     Message { text: String },
     Tool { name: String, summary: String },
+    /// A tool call that failed or was refused; it follows the call's own "Tool" signal.
+    ToolError { name: String, summary: String, error: String },
     Limit { until: String },
     Usage { input: f64, cached: f64, output: f64, complete: bool },
     Quota { window: String, used: f64, resets_at: String },

@@ -3,14 +3,12 @@
 //! signs in through the system, and `-p /usage` reports quota without a model turn.
 
 use std::collections::BTreeMap;
-use std::io;
-use std::path::Path;
 
 use serde_json::{json, Map, Value};
 
 use super::stream::{limit_from_text, num, short, tool_summary};
 use super::{opt, outbox_path, strings, LaunchSpec, LeadTurn, ModelChoice, Official, Provider, ReadLine, TeamChannel, AGENT_ONLY_COMMANDS, TEAM_COMMAND};
-use crate::agents::clean::{has_content, is_blank, read_json, LoginState};
+use crate::agents::LoginState;
 use crate::agents::catalog::connection;
 use crate::run::events::StreamSignal;
 use crate::run::plan::{Card, Plan, ProviderId};
@@ -30,6 +28,10 @@ const USAGE: [&str; 6] = ["-p", "/usage", "--output-format", "json", "--print-ti
 const LEAD_DENY: [&str; 5] = ["write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)"];
 
 impl Provider for Agy {
+    fn terminal_card(&self) -> bool { true }
+
+    fn daily_budget(&self) -> bool { false }
+
     fn launch(&self, card: &Card, _plan: &Plan, team: &TeamChannel, prompt: String, env: BTreeMap<String, String>) -> LaunchSpec {
         // agy allow-rules match whole commands only, so it gets two fixed ones and
         // writes what it sends to its outbox file first (see `o msg post`).
@@ -155,31 +157,6 @@ impl Provider for Agy {
 
     fn check_env(&self) -> &'static [(&'static str, &'static str)] {
         &[NO_UPDATE]
-    }
-
-    /// agy makes its own `.gemini` folder in the profile home.
-    fn clean_env(&self, _home: &Path) -> (&'static str, String) {
-        (NO_UPDATE.0, NO_UPDATE.1.into())
-    }
-
-    fn prepare_profile(&self, _home: &Path, _real_home: &Path) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn inspect_profile(&self, home: &Path, flag: &mut dyn FnMut(bool, String)) {
-        let dir = home.join(".gemini");
-        for name in ["hooks.json", "mcp_config.json"] {
-            let path = dir.join("config").join(name);
-            match read_json(&path) {
-                Some(Ok(value)) => flag(!is_blank(&value), format!("{}가 비어 있지 않음", path.to_string_lossy())),
-                Some(Err(error)) => flag(true, error),
-                None => {}
-            }
-        }
-        flag(has_content(&dir.join("skills")), format!("{} 폴더에 내용이 있음", dir.join("skills").to_string_lossy()));
-        for name in ["GEMINI.md", "AGENTS.md"] {
-            flag(dir.join(name).exists(), format!("전역 지시 파일이 있음: {}", dir.join(name).to_string_lossy()));
-        }
     }
 
     fn usage_windows(&self) -> Option<Result<Vec<UsageWindow>, String>> {

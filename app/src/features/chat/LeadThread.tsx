@@ -1,11 +1,10 @@
-import { CircleAlert, CircleCheck, FileText, FolderOpen, Image as ImageIcon, MessageCircleQuestion, OctagonX, Play, Wrench } from "lucide-react";
+import { CircleAlert, CircleCheck, FileText, FolderOpen, Image as ImageIcon, LoaderCircle, MessageCircleQuestion, OctagonX, Play, Wrench } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
-import { EFFORT_WORD, LEAD_NAME as NAMES, fileSize, leadProgressSummary, leadReadProblem, leadToolLabel, planIsStale, taskIsLong, type LeadItem } from "../../../../src/core/lead.ts";
+import { EFFORT_WORD, LEAD_NAME as NAMES, fileSize, leadProgressSummary, leadReadProblem, leadToolLabel, planIsStale, planOrderText, taskIsLong, type LeadItem } from "../../../../src/core/lead.ts";
 import { failedBeforeCards, type RunView } from "../../../../src/core/snapshot.ts";
-import { PROVIDER_NAME, timeOf } from "../../lib/format.ts";
+import { PROVIDER_NAME, errorText, timeOf } from "../../lib/format.ts";
 import type { LeadState } from "../../data/useLead.ts";
-import { useSettings } from "../../data/settings.ts";
 import { useBudget } from "../../data/useBudget.ts";
 import { BUTTON_PRIMARY } from "../../ui/controls.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -16,7 +15,6 @@ import { LiveWork, WorkList } from "./LeadWork.tsx";
 
 /** Thread events may name an agent this build does not know; it shows as its id. */
 const LEAD_NAME: Record<string, string> = NAMES;
-const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 interface Props {
   project: string | undefined;
@@ -89,7 +87,17 @@ export function LeadThread({ project, lead, onCompose, onStartProject }: Props) 
               : (lead.thread?.progress ?? []).map((step, i) => (
                 <p key={`${step.name}-${step.summary}-${i}`} className="truncate" title={step.summary}>{leadToolLabel(step.name, step.summary)}</p>
               ))}
-            <p>{lead.thread?.busy === "unknown" ? "총괄 종료 확인 필요" : lead.thread?.busy === "starting" ? "총괄 시작 중…" : `총괄 ${LEAD_NAME[lead.thread?.busy ?? ""] ?? ""} · 작업 중…`}</p>
+            <div className="inline-flex flex-col gap-2 rounded-lg border border-chat-user-border bg-chat-user-surface px-3 py-2.5">
+              <p className="flex items-center gap-2 text-chat-foreground">
+                {lead.thread?.busy === "unknown"
+                  ? <CircleAlert className="size-4 shrink-0 text-status-warning-text" aria-hidden="true" />
+                  : <LoaderCircle className="size-4 shrink-0 animate-spin" aria-hidden="true" />}
+                <span>{lead.thread?.busy === "unknown" ? "총괄 종료 확인 필요" : lead.thread?.busy === "starting" ? "총괄 시작 중…" : `총괄 ${LEAD_NAME[lead.thread?.busy ?? ""] ?? ""} · 작업 중…`}</span>
+              </p>
+              {lead.thread?.busy !== "unknown" && <div className="relative h-0.5 overflow-hidden rounded-full bg-chat-user-border" aria-hidden="true">
+                <span className="progress-flow absolute inset-y-0 w-2/5 rounded-full bg-chat-foreground-faint" />
+              </div>}
+            </div>
           </div>
         )}
       </div>
@@ -117,6 +125,7 @@ function Item({ item, animate }: { item: LeadItem; animate: boolean }) {
             </ul>
           )}
           <p className="mt-1.5 text-right text-2xs text-chat-foreground-faint">
+            {item.origin ? `${item.origin === "review" ? "O의 검토 요청" : "전체 총괄이 넘긴 요청"} · ` : ""}
             {LEAD_NAME[item.provider] ?? item.provider}
             {item.model ? ` · ${item.model}` : ""}
             {item.effort ? ` · ${EFFORT_WORD[item.effort] ?? item.effort}` : ""} · <time dateTime={item.at}>{timeOf(item.at)}</time>
@@ -174,6 +183,20 @@ function Item({ item, animate }: { item: LeadItem; animate: boolean }) {
       return <p role="status" className="text-xs text-chat-foreground-faint">{item.cardId} 에이전트의 후속 지시를 접수했습니다 · {item.runId}</p>;
     case "plan":
       return <p className="text-xs text-chat-foreground-faint">{item.title} · {item.runId ? `분배한 작업 ${item.runId}` : "오른쪽 설계에서 최신 분배안을 확인하세요."}</p>;
+    case "proposal":
+      return <p className="text-xs text-chat-foreground-faint">프로젝트 요청 {item.items.length}개 제안 · {item.failed.length > 0 ? `${item.failed.length}개는 전달을 시작하지 못함 — 오른쪽 설계에서 다시 전달하세요.` : item.sent ? "전달함" : "오른쪽 설계에서 확인하고 전달하세요."}</p>;
+    case "forward":
+      if (item.failed !== undefined) return <p role="alert" className="text-xs text-status-warning-text">{item.project}에 {item.revision ? "보완 요청" : "요청"} 전달을 시작하지 못했습니다: {item.failed}</p>;
+      return <p role="status" className="text-xs text-chat-foreground-faint">{item.project}에 {item.revision ? "보완 요청을" : "요청을"} 넘겼습니다 · <time dateTime={item.at}>{timeOf(item.at)}</time></p>;
+    case "review":
+      return (
+        <p role="status" className={`flex items-start gap-2 text-xs ${item.verdict === "approve" ? "text-status-success" : "text-status-warning-text"}`}>
+          {item.verdict === "approve" ? <CircleCheck className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /> : <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />}
+          <span className="min-w-0 whitespace-pre-wrap break-words">
+            전체 총괄 {item.verdict === "approve" ? "승인" : "보완 요청"} · {item.project} {item.planId}{item.notes ? `\n${item.notes}` : ""}
+          </span>
+        </p>
+      );
   }
 }
 
@@ -196,7 +219,7 @@ function ReplyText({ text, animate }: { text: string; animate: boolean }) {
 
 /** A proposed plan, its policy result, and explicit dispatch or retry. */
 export function PlanCard({ plan, lead, run, onOpenCard }: { plan: Extract<LeadItem, { kind: "plan" }>; lead: LeadState; run?: RunView; onOpenCard: (runId: string, cardId: string) => void }) {
-  const { clean } = useSettings();
+  const yolo = lead.yolo;
   const budget = useBudget();
   const over = budget?.providers.filter((entry) => entry.state === "over" && plan.cards.some((card) => card.provider === entry.provider)) ?? [];
   const [state, setState] = useState<{ busy?: boolean; error?: string }>({});
@@ -212,9 +235,10 @@ export function PlanCard({ plan, lead, run, onOpenCard }: { plan: Extract<LeadIt
   const budgetResolved = budget && (budget.enabled === false || (budgetProviders.length > 0 && budgetProviders.every((provider) => budget.providers.some((entry) => entry.provider === provider && ["ok", "behind", "farBehind", "off"].includes(entry.state)))));
   const isolated = run?.cards.some((card) => card.log.some((entry) => entry.kind === "tool" && entry.text.startsWith("O 작업 폴더 ")));
   const dispatch = async () => {
+    if (yolo === undefined) return;
     setState({ busy: true });
     try {
-      await lead.dispatch(plan.planId, clean);
+      await lead.dispatch(plan.planId, yolo, plan.approvedPlan);
       setState({});
     } catch (e) {
       setState({ error: errorText(e) });
@@ -250,12 +274,19 @@ export function PlanCard({ plan, lead, run, onOpenCard }: { plan: Extract<LeadIt
         )}
       </header>
       <PlanDetails plan={plan} />
+      {plan.review && (
+        <div role="note" className={`border-t px-4 py-3 text-xs ${plan.review.verdict === "approve" ? "text-status-success" : "text-status-warning-text"}`}>
+          <p className="font-medium">{plan.review.verdict === "approve" ? "전체 총괄 승인" : "전체 총괄 보완 요청"}</p>
+          {plan.review.notes && <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{plan.review.notes}</p>}
+        </div>
+      )}
       {!plan.runId && over.length > 0 && <div role="note" className="border-t px-4 py-3 text-xs text-destructive">
         <p>최근 확인한 예산이 소진되어 실행이 차단될 수 있습니다. 실행 직전에 다시 검사합니다.</p>
         {over.map((entry) => <p key={entry.provider} className="mt-1">{entry.message}</p>)}
       </div>}
       {!plan.runId && budgetBlocked && !budgetResolved && <p role="note" className="border-t px-4 py-3 text-xs text-status-warning-text">하루 예산이 초기화된 뒤 다시 시도하거나, 총괄에게 예산이 남은 다른 에이전트로 설계를 변경해 달라고 요청하세요.</p>}
       <footer className="flex flex-wrap items-center gap-3 border-t px-4 py-3">
+        {(!plan.runId || retryable) && <p role="status" className="w-full text-xs text-muted-foreground">{yolo === undefined ? "실행 모드를 확인하지 못했습니다. 자동으로 다시 확인하는 중…" : `${yolo ? "YOLO 모드: 승인 없이 실행" : "일반 모드: 필요한 권한은 확인 후 실행"}`}</p>}
         {!plan.runId && plan.autoRunReason && <p role="status" className="w-full text-xs text-muted-foreground">{plan.autoRunReason}</p>}
         {plan.runId ? (
           run && failedBeforeCards(run) ? (
@@ -272,12 +303,12 @@ export function PlanCard({ plan, lead, run, onOpenCard }: { plan: Extract<LeadIt
         ) : plan.problems.length === 0 ? (
           <>
             <p role="note" className="w-full text-xs text-status-warning-text">Git 프로젝트는 미커밋 변경을 정리한 뒤 분배하세요. 결과는 작업별 폴더에 남으며 자동으로 합쳐지지 않습니다.</p>
-            <button type="button" onClick={dispatch} disabled={state.busy || lead.busy || Boolean(lead.failed) || stale} aria-describedby={`${titleId}-how`} className={BUTTON_PRIMARY}>
+            <button type="button" onClick={dispatch} disabled={state.busy || lead.busy || Boolean(lead.failed) || stale || yolo === undefined} aria-describedby={`${titleId}-how`} className={BUTTON_PRIMARY}>
               <Play className="size-3.5" aria-hidden="true" />
               {state.busy ? "분배하는 중…" : plan.ok ? "작업 분배" : "다시 확인하고 분배"}
             </button>
             <p id={`${titleId}-how`} className="min-w-0 flex-1 text-xs text-muted-foreground">
-              {stale ? "이후 대화가 있습니다. 총괄에게 최신 설계를 다시 요청하세요." : `실행 직전에 정책${budget?.enabled === false ? "" : "(하루 예산 포함)"}을 다시 검사한 뒤 ${clean ? "project_O 프로필" : "내 설정"}로 작업을 시작합니다.`}
+              {stale ? "이후 대화가 있습니다. 총괄에게 최신 설계를 다시 요청하세요." : `실행 직전에 정책${budget?.enabled === false ? "" : "(하루 예산 포함)"}을 다시 검사한 뒤 작업을 시작합니다.`}
             </p>
           </>
         ) : (
@@ -290,7 +321,7 @@ export function PlanCard({ plan, lead, run, onOpenCard }: { plan: Extract<LeadIt
           {budgetBlocked && !budgetResolved && <p role="note" className="w-full text-xs text-status-warning-text">하루 예산이 초기화된 뒤 다시 시도하거나, 총괄에게 예산이 남은 다른 에이전트로 설계를 변경해 달라고 요청하세요.</p>}
           {(!budgetBlocked || run?.blocked?.some((violation) => violation.rule !== "daily-budget")) && <p role="note" className="w-full text-xs text-status-warning-text">아래 실행 기록에서 실패 원인을 확인하고 해결한 뒤 다시 실행하세요.</p>}
           {!failedBeforeCards(run) && <p className="w-full text-xs text-status-warning-text">다시 실행하면 완료된 작업도 새 작업 폴더에서 다시 시작합니다.</p>}
-          <button type="button" onClick={dispatch} disabled={state.busy || lead.busy || Boolean(lead.failed) || stale} className={BUTTON_PRIMARY}><Play className="size-3.5" aria-hidden="true" />{state.busy ? "재실행 준비 중…" : "다시 실행"}</button>
+          <button type="button" onClick={dispatch} disabled={state.busy || lead.busy || Boolean(lead.failed) || stale || yolo === undefined} className={BUTTON_PRIMARY}><Play className="size-3.5" aria-hidden="true" />{state.busy ? "재실행 준비 중…" : "다시 실행"}</button>
           {stale && <p className="text-xs text-muted-foreground">대화가 변경되어 최신 설계가 필요합니다.</p>}
         </>}
         {state.error && (
@@ -315,6 +346,7 @@ export function PlanCard({ plan, lead, run, onOpenCard }: { plan: Extract<LeadIt
 export function PlanDetails({ plan }: { plan: Extract<LeadItem, { kind: "plan" }> }) {
   return (
     <>
+      {plan.cards.length > 1 && <p className="border-b px-4 py-2 text-2xs text-muted-foreground">{planOrderText(plan.cards)}</p>}
       {plan.cards.length > 0 && (
         <div className="relative overflow-x-auto">
           {/* relative: the sr-only caption stays inside the chat instead of stretching the page. */}
@@ -345,8 +377,14 @@ export function PlanDetails({ plan }: { plan: Extract<LeadItem, { kind: "plan" }
                   </th>
                   <td className="px-2 py-2.5 whitespace-nowrap">{PROVIDER_NAME[card.provider as keyof typeof PROVIDER_NAME] ?? card.provider}</td>
                   <td className="px-2 py-2.5 whitespace-nowrap text-muted-foreground @max-md:hidden">
-                    {card.model || "기본 모델"}
-                    {card.effort ? ` · ${EFFORT_WORD[card.effort] ?? card.effort}` : ""}
+                    {card.provider === "agy" ? (
+                      "터미널 실행 · 지정 없음"
+                    ) : (
+                      <>
+                        {card.model || "기본 모델"}
+                        {card.effort ? ` · ${EFFORT_WORD[card.effort] ?? card.effort}` : ""}
+                      </>
+                    )}
                   </td>
                   <td className="px-2 py-2.5 pr-4">
                     <CardTask task={card.task} />
@@ -382,6 +420,13 @@ export function PlanDetails({ plan }: { plan: Extract<LeadItem, { kind: "plan" }
                 {v.message}
               </span>
             </li>
+          ))}
+        </ul>
+      )}
+      {plan.notices.length > 0 && (
+        <ul className="space-y-1 border-t px-4 py-3 text-xs text-muted-foreground" aria-label="계획 안내">
+          {plan.notices.map((notice, i) => (
+            <li key={i}>{notice}</li>
           ))}
         </ul>
       )}

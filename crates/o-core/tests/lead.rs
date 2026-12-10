@@ -9,11 +9,11 @@ use std::io::{BufRead, Write};
 
 use chrono::Utc;
 use o_core::lead::files::{self, MAX_BYTES};
-use o_core::lead::prompt::{build, split_plan, PromptInput};
+use o_core::lead::prompt::{build, split_plan, PromptInput, Verdict};
 use o_core::lead::{self, DispatchError, LeadEvent, SendRequest};
 use o_core::providers::LaunchSpec;
 use o_core::run::plan::ProviderId;
-use o_core::run::mode::{Profile, RunMode};
+use o_core::run::mode::RunMode;
 use o_core::run::runner::Spawner;
 use serde_json::{json, Value};
 
@@ -77,7 +77,7 @@ Usage: codex [OPTIONS] [PROMPT]
     // Normal-mode turns find `o` beside the running program for their approvals; whether a
     // built `o` happens to sit beside this test binary differs by OS, so name one for every test.
     lead::approvals::set_program(Some(std::env::current_exe().unwrap()));
-    let tests: [(&str, fn()); 39] = [
+    let tests: [(&str, fn()); 41] = [
         ("follow-ups only target cards dispatched by this thread", followup_routing),
         ("a plan for a non-Git project can be dispatched", dispatch_non_git),
         ("tool progress is visible during the turn and cleared afterwards", live_tool_progress),
@@ -85,10 +85,12 @@ Usage: codex [OPTIONS] [PROMPT]
         ("design notes persist, reach the lead and preserve concurrent edits", design_notes),
         ("only the latest plan in an open thread can dispatch", stale_plan_refused),
         ("automatic dispatch respects mode, running work and the daily budget", autorun),
+        ("only scheduled dispatch records scheduled in the runner's mode event", scheduled_run_mode_recorded),
         ("an automatic dispatch that fails to start uses up no auto-run limit", autorun_failures_not_counted),
         ("opening another tab preserves the live tab's automatic dispatch", autorun_new_thread_cancels),
         ("an automatic dispatch never starts a plan a newer request replaced", autorun_newer_request_wins),
         ("lead child receives its agent marker", lead_child_marker),
+        ("the subscription billing mode refuses a lead turn whose CLI would get an API key", lead_subscription_mode),
         ("a plan block is read: none, one, malformed, two", plan_blocks),
         ("the first turn tells the role and schema; a resumed one only the news", prompts),
         ("a turn records the message, session, tokens, reply and a checked plan", send_records_a_plan),
@@ -118,9 +120,12 @@ Usage: codex [OPTIONS] [PROMPT]
         ("the thread list is written whole and a broken one is never overwritten", current_list),
         ("the lead's CLI sessions are listed from a small index, not every thread's events", session_index),
     ];
-    let extra: [(&str, fn()); 10] = [
-        ("the overall lead passes requests on to listed projects only, once each", overall_forwards),
+    let extra: [(&str, fn()); 13] = [
+        ("the overall lead designs and proposes; the person sends requests on to listed projects, once each", overall_forwards),
+        ("a request whose forward did not start can be sent again, alone and once (#96)", overall_forward_retries),
         ("stopped or closed overall threads do not deliver pending requests", overall_cancelled_forwards),
+        ("the overall lead's approval runs the plan; a revision goes back at most twice", overall_reviews),
+        ("an approved plan still keeps to the auto-run limits and a newer request", overall_review_limits),
         ("stop targets one tab, one project, or all open tabs", stop_scopes),
         ("questions stand in for the answer; the next turn carries the picks", ask_questions),
         ("a Codex CLI without app-server leads through read-only exec, probed once, resuming across transports", codex_exec_fallback),
@@ -146,7 +151,7 @@ Usage: codex [OPTIONS] [PROMPT]
 fn followup_routing() {
     let (home, project) = setup("followup-routing");
     let started = Mutex::new(Vec::new());
-    let resume = |id: &str| { started.lock().unwrap().push(id.to_string()); Ok(()) };
+    let resume = |id: &str, _: &o_core::run::input::RunInput| { started.lock().unwrap().push(id.to_string()); Ok(()) };
     // Nothing dispatched in this thread yet: a follow-up is not a way around "실행".
     let early = "```o-followup\n[{\"run\":\"20260101-000000-abcd\",\"card\":\"docs\",\"task\":\"수정\"}]\n```";
     let (spawner, _) = fake(claude_answer("s", early));
@@ -157,7 +162,7 @@ fn followup_routing() {
     let events = lead::send(&home, &request(&project, "설계"), spawner.as_ref()).unwrap();
     let original = lead::current_thread(&home, &project).unwrap();
     let plan_id = plans(&events).remove(0).0;
-    let dispatched = lead::dispatch(&home, &plan_id, RunMode::of(Profile::Own), &|_| Ok(())).ok().unwrap();
+    let dispatched = lead::dispatch(&home, &plan_id, RunMode::default(), None, &|_, _| Ok(())).ok().unwrap();
     let answer = format!("수정 요청을 전달합니다.\n```o-followup\n[{{\"run\":\"{}\",\"card\":\"docs\",\"task\":\"제목 수정\"}}]\n```", dispatched.run_id);
     let (entered, release) = (home.join("followup-entered"), home.join("followup-release"));
     let spawner = gated(claude_answer("s", &answer), entered.clone(), release.clone());
@@ -209,31 +214,101 @@ fn forward_block(items: &[(&str, &str)]) -> String {
     format!("두 프로젝트에 넘깁니다.\n```o-forward\n{}\n```", Value::from(items))
 }
 
+/// The overall lead's latest proposal of requests (`lead.forward-plan`).
+fn proposal(events: &[LeadEvent]) -> String {
+    events.iter().rev().find_map(|e| match e { LeadEvent::ForwardPlan { proposal_id, .. } => Some(proposal_id.clone()), _ => None }).expect("a proposal")
+}
+
+fn review_answer(verdict: &str, notes: &str) -> String {
+    format!("검토했습니다.\n```o-review\n{}\n```", json!({ "verdict": verdict, "notes": notes }))
+}
+
+/// A fake lead CLI answering by the folder it runs in: `projects` (the overall lead) or a project's name.
+fn fake_by_folder(answers: Vec<(&'static str, Vec<String>)>) -> (Arc<Spawner>, Arc<Mutex<Vec<LaunchSpec>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let keep = seen.clone();
+    let spawner: Arc<Spawner> = Arc::new(move |spec: &LaunchSpec, cwd: &str| {
+        if let Some(command) = probe_command(spec, cwd, &APP_SERVER) { return command; }
+        keep.lock().unwrap().push(spec.clone());
+        let lines = answers.iter().find(|(name, _)| Path::new(cwd).file_name().is_some_and(|n| n == *name)).map(|(_, lines)| lines.clone()).unwrap_or_default();
+        let mut command = support::fake_worker_launch()?;
+        command.current_dir(cwd).env(FAKE, serde_json::to_string(&lines).unwrap()).env(FAKE_SLEEP, "0");
+        Ok(command)
+    });
+    (spawner, seen)
+}
+
+/// What `o _lead-forward` would start next: runs, and requests passed on again.
+#[derive(Default)]
+struct Started {
+    runs: Mutex<Vec<String>>,
+    forwards: Mutex<Vec<(String, usize)>>,
+}
+
+impl Started {
+    fn run(&self, id: &str) -> std::io::Result<()> { self.runs.lock().unwrap().push(id.to_string()); Ok(()) }
+    fn forward(&self, id: &str, n: usize) -> std::io::Result<()> { self.forwards.lock().unwrap().push((id.to_string(), n)); Ok(()) }
+}
+
+/// `overall::forward` with its starts recorded in `started`.
+fn forward_with(home: &Path, thread: &str, index: usize, spawner: &Spawner, started: &Started) -> Result<Vec<LeadEvent>, String> {
+    let run = |id: &str, _: &o_core::run::input::RunInput| started.run(id);
+    let forward = |id: &str, n: usize| started.forward(id, n);
+    lead::overall::forward(home, thread, index, spawner, &lead::overall::Starts { run: &run, forward: &forward })
+}
+
 fn overall_forwards() {
     let (home, root, alpha, beta) = setup_overall("overall");
     assert!(lead::overall::is_overall(&home, &root) && !lead::overall::is_overall(&home, &alpha));
-    // The overall lead sees every project and never runs in YOLO.
-    let (spawner, seen) = fake(claude_answer("o1", &forward_block(&[(&alpha, "로그인 화면 정리"), (&beta, "테스트 보강")])));
+    // The overall lead sees every project, never runs in YOLO, designs and proposes; nothing goes on yet.
+    let design = "설계했습니다.\n```o-design\n{\"goal\":\"둘 다 정리\",\"decisions\":[\"alpha 먼저\"],\"questions\":[]}\n```";
+    let answer = format!("{design}\n{}", forward_block(&[(&alpha, "로그인 화면 정리"), (&beta, "테스트 보강")]));
+    let (spawner, seen) = fake(claude_answer("o1", &answer));
     let events = lead::send(&home, &SendRequest { yolo: true, ..request(&root, "둘 다 진행해") }, spawner.as_ref()).unwrap();
     let prompt = seen.lock().unwrap()[0].stdin.clone().unwrap();
     assert!(prompt.contains("[O 전체 총괄]") && prompt.contains("alpha") && prompt.contains("beta") && !prompt.contains("YOLO"));
     assert!(events.iter().any(|e| matches!(e, LeadEvent::User { yolo: false, origin: None, .. })));
-    let forwards: Vec<(String, String)> = events.iter().filter_map(|e| match e { LeadEvent::Forward { project, text, .. } => Some((project.clone(), text.clone())), _ => None }).collect();
-    assert_eq!(forwards, [(alpha.clone(), "로그인 화면 정리".into()), (beta.clone(), "테스트 보강".into())]);
+    assert!(events.iter().any(|e| matches!(e, LeadEvent::Design { design, .. } if design["goal"] == "둘 다 정리")));
+    assert!(!events.iter().any(|e| matches!(e, LeadEvent::Forward { .. })));
     let thread = lead::current_thread(&home, &root).unwrap();
-    let started = Mutex::new(Vec::new());
-    lead::overall::pass_on(&home, &thread, &events, &|id, n| { started.lock().unwrap().push((id.to_string(), n)); Ok(()) });
-    assert_eq!(*started.lock().unwrap(), [(thread.clone(), 0), (thread.clone(), 1)]);
+    let first = proposal(&events);
+    assert_eq!(first, format!("{thread}-f1"));
+    // The next turn hears the saved design; the tab waits for the person.
+    let (spawner, seen) = fake(claude_answer("o1", "네"));
+    let later = lead::send(&home, &request(&root, "설계 다시 보여줘"), spawner.as_ref()).unwrap();
+    assert!(seen.lock().unwrap()[0].stdin.as_deref().unwrap().contains("둘 다 정리"));
+    // A word from the person after the proposal makes it stale; a new proposal is sent on, once.
+    assert!(lead::overall::send_on(&home, &first, &|_, _| Ok(())).unwrap_err().contains("바뀌었습니다"));
+    assert!(!later.iter().any(|e| matches!(e, LeadEvent::ForwardPlan { .. })));
+    let (spawner, _) = fake(claude_answer("o1", &answer));
+    let events = lead::send(&home, &request(&root, "다시 제안해"), spawner.as_ref()).unwrap();
+    let second = proposal(&events);
+    let shown = lead::show(&home, Some(&root), None).unwrap();
+    assert_eq!(shown["threads"][0]["state"], "waiting");
+    let started = Started::default();
+    let sent = lead::overall::send_on(&home, &second, &|id, n| started.forward(id, n)).unwrap();
+    let forwards: Vec<(String, String, Option<String>)> = sent.iter().filter_map(|e| match e { LeadEvent::Forward { project, text, proposal, .. } => Some((project.clone(), text.clone(), proposal.clone())), _ => None }).collect();
+    assert_eq!(forwards, [(alpha.clone(), "로그인 화면 정리".into(), Some(second.clone())), (beta.clone(), "테스트 보강".into(), Some(second.clone()))]);
+    assert_eq!(*started.forwards.lock().unwrap(), [(thread.clone(), 0), (thread.clone(), 1)]);
+    assert!(lead::overall::send_on(&home, &second, &|_, _| Ok(())).unwrap_err().contains("이미"));
+    assert!(lead::overall::send_on(&home, "not-a-proposal", &|_, _| Ok(())).is_err());
 
-    // The project lead gets it marked as the overall lead's, once; its plan waits for "실행".
-    let (spawner, seen) = fake(claude_answer("p1", &plan_answer(good_plan())));
-    let sent = lead::overall::forward(&home, &thread, 0, spawner.as_ref()).unwrap();
-    assert!(seen.lock().unwrap()[0].stdin.as_deref().unwrap().contains("[전체 총괄이 넘긴 요청"));
+    // The project lead gets it marked as the overall lead's, once. A review without its block
+    // approves nothing: the plan waits for "실행".
+    let (spawner, seen) = fake_by_folder(vec![("alpha", claude_answer("p1", &plan_answer(good_plan()))), ("projects", claude_answer("o1", "좋아 보입니다"))]);
+    let sent = forward_with(&home, &thread, 0, spawner.as_ref(), &started).unwrap();
+    let prompts: Vec<String> = seen.lock().unwrap().iter().map(|s| s.stdin.clone().unwrap()).collect();
+    assert!(prompts[0].contains("[전체 총괄이 넘긴 요청"));
+    assert!(prompts[1].contains("[O 검토 요청]") && prompts[1].contains("README 한 줄") && prompts[1].contains("로그인 화면 정리"));
     assert!(sent.iter().any(|e| matches!(e, LeadEvent::User { origin: Some(o), text, .. } if o == "overall" && text == "로그인 화면 정리")));
     assert_eq!(plans(&sent).len(), 1);
-    assert!(!sent.iter().any(|e| matches!(e, LeadEvent::Dispatch { .. })));
-    assert!(lead::overall::forward(&home, &thread, 0, spawner.as_ref()).unwrap_err().contains("이미"));
-    assert!(lead::overall::forward(&home, &thread, 5, spawner.as_ref()).is_err());
+    let overall_events = lead::read_thread(&home, &thread);
+    assert!(overall_events.iter().any(|e| matches!(e, LeadEvent::User { origin: Some(o), .. } if o == "review")));
+    assert!(overall_events.iter().any(|e| matches!(e, LeadEvent::Error { text, .. } if text.contains("o-review"))));
+    assert!(!overall_events.iter().any(|e| matches!(e, LeadEvent::Review { .. })));
+    assert!(started.runs.lock().unwrap().is_empty());
+    assert!(forward_with(&home, &thread, 0, spawner.as_ref(), &started).unwrap_err().contains("이미"));
+    assert!(forward_with(&home, &thread, 5, spawner.as_ref(), &started).is_err());
     // The overview shows the plan waiting for the person on the next overall turn.
     assert!(lead::overall::overview(&home).contains("실행하지 않은 계획"));
 
@@ -241,34 +316,166 @@ fn overall_forwards() {
     let refused = |answer: String, word: &str| {
         let (spawner, _) = fake(claude_answer("o1", &answer));
         let events = lead::send(&home, &request(&root, "진행"), spawner.as_ref()).unwrap();
-        assert!(!events.iter().any(|e| matches!(e, LeadEvent::Forward { .. } | LeadEvent::Plan { .. })), "{answer}");
+        assert!(!events.iter().any(|e| matches!(e, LeadEvent::Forward { .. } | LeadEvent::ForwardPlan { .. } | LeadEvent::Plan { .. } | LeadEvent::Review { .. })), "{answer}");
         assert!(events.iter().any(|e| matches!(e, LeadEvent::Error { text, .. } if text.contains(word))), "{answer}: {events:?}");
     };
     refused(plan_answer(good_plan()), "계획");
+    refused(review_answer("approve", "좋음"), "검토 블록");
     refused(forward_block(&[("C:/elsewhere", "일")]), "목록에 없는");
     refused(forward_block(&[(&root, "일")]), "목록에 없는");
     refused(forward_block(&[(&alpha, "하나"), (&alpha, "둘")]), "하나만");
     refused(forward_block(&[(&alpha, "1"), (&beta, "2"), (&alpha, "3"), (&beta, "4")]), "1~3");
-    assert!(lead::overall::forward(&home, &lead::current_thread(&home, &alpha).unwrap(), 0, spawner.as_ref()).unwrap_err().contains("전체 총괄 대화가 아닙니다"));
+    assert!(forward_with(&home, &lead::current_thread(&home, &alpha).unwrap(), 0, spawner.as_ref(), &started).unwrap_err().contains("전체 총괄 대화가 아닙니다"));
+}
+
+fn overall_forward_retries() {
+    let (home, root, alpha, beta) = setup_overall("overall-retry");
+    let (spawner, _) = fake(claude_answer("o1", &forward_block(&[(&alpha, "로그인 화면 정리"), (&beta, "테스트 보강")])));
+    let events = lead::send(&home, &request(&root, "둘 다 진행해"), spawner.as_ref()).unwrap();
+    let id = proposal(&events);
+    let thread = lead::current_thread(&home, &root).unwrap();
+    let state = || lead::show(&home, Some(&root), None).unwrap()["threads"][0]["state"].clone();
+    let failures = |events: &[LeadEvent]| -> Vec<usize> { events.iter().filter_map(|e| match e { LeadEvent::ForwardStart { index, error: Some(_), .. } => Some(*index), _ => None }).collect() };
+
+    // The first request starts, the second does not: it alone is recorded as not started.
+    let started = Started::default();
+    let second_fails = |id: &str, n: usize| if n == 1 { Err(std::io::Error::other("o CLI가 맞지 않습니다")) } else { started.forward(id, n) };
+    let sent = lead::overall::send_on(&home, &id, &second_fails).unwrap();
+    assert_eq!(failures(&sent), [1]);
+    assert_eq!(*started.forwards.lock().unwrap(), [(thread.clone(), 0)]);
+    assert_eq!(lead::overall::unstarted(&lead::read_thread(&home, &thread)).into_iter().collect::<Vec<_>>(), [1]);
+    assert_eq!(state(), "waiting");
+    // Still failing: it stays as it was. The cause gone: the second goes, alone, once.
+    assert_eq!(failures(&lead::overall::send_on(&home, &id, &second_fails).unwrap()), [1]);
+    let again = lead::overall::send_on(&home, &id, &|id, n| started.forward(id, n)).unwrap();
+    assert!(matches!(again.as_slice(), [LeadEvent::ForwardStart { index: 1, error: None, .. }]), "{again:?}");
+    assert_eq!(*started.forwards.lock().unwrap(), [(thread.clone(), 0), (thread.clone(), 1)]);
+    assert!(lead::overall::unstarted(&lead::read_thread(&home, &thread)).is_empty());
+    assert!(lead::overall::send_on(&home, &id, &|id, n| started.forward(id, n)).unwrap_err().contains("이미"));
+    assert_eq!(started.forwards.lock().unwrap().len(), 2);
+    assert_eq!(lead::read_thread(&home, &thread).iter().filter(|e| matches!(e, LeadEvent::Forward { .. })).count(), 2);
+
+    // Every start failing: all go again, at once from two sides each is started once.
+    let (spawner, _) = fake(claude_answer("o1", &forward_block(&[(&alpha, "하나"), (&beta, "둘")])));
+    let events = lead::send(&home, &request(&root, "다시 제안해"), spawner.as_ref()).unwrap();
+    let id = proposal(&events);
+    assert_eq!(failures(&lead::overall::send_on(&home, &id, &|_, _| Err(std::io::Error::other("없음"))).unwrap()), [2, 3]);
+    let started = Started::default();
+    let results: Vec<bool> = std::thread::scope(|s| {
+        let retries: Vec<_> = (0..2).map(|_| s.spawn(|| lead::overall::send_on(&home, &id, &|id, n| started.forward(id, n)).is_ok())).collect();
+        retries.into_iter().map(|retry| retry.join().unwrap()).collect()
+    });
+    assert_eq!(results.iter().filter(|ok| **ok).count(), 1, "{results:?}");
+    let mut forwards = started.forwards.lock().unwrap().clone();
+    forwards.sort();
+    assert_eq!(forwards, [(thread.clone(), 2), (thread.clone(), 3)]);
+
+    // A request `o _lead-forward` already took is not started again, whatever the record says.
+    let (spawner, _) = fake(claude_answer("o1", &forward_block(&[(&alpha, "셋")])));
+    let events = lead::send(&home, &request(&root, "하나 더"), spawner.as_ref()).unwrap();
+    let id = proposal(&events);
+    lead::overall::send_on(&home, &id, &|_, _| Err(std::io::Error::other("없음"))).unwrap();
+    let (project, _) = fake_by_folder(vec![("alpha", claude_answer("p1", "네"))]);
+    forward_with(&home, &thread, 4, project.as_ref(), &started).unwrap();
+    assert!(lead::overall::send_on(&home, &id, &|id, n| started.forward(id, n)).unwrap_err().contains("이미"));
+    assert_eq!(started.forwards.lock().unwrap().len(), 2);
+}
+
+fn overall_reviews() {
+    let (home, root, alpha, beta) = setup_overall("overall-review");
+    init_git(&alpha);
+    let (source, _) = fake(claude_answer("o", &forward_block(&[(&alpha, "README 정리"), (&beta, "테스트 보강")])));
+    let events = lead::send(&home, &request(&root, "진행"), source.as_ref()).unwrap();
+    lead::overall::send_on(&home, &proposal(&events), &|_, _| Ok(())).unwrap();
+    let thread = lead::current_thread(&home, &root).unwrap();
+
+    // Approved: the plan runs at once, with YOLO off.
+    let started = Started::default();
+    let (spawner, _) = fake_by_folder(vec![("alpha", claude_answer("p", &plan_answer(good_plan()))), ("projects", claude_answer("o", &review_answer("approve", "설계와 맞음")))]);
+    let sent = forward_with(&home, &thread, 0, spawner.as_ref(), &started).unwrap();
+    let plan_id = plans(&sent).remove(0).0;
+    assert_eq!(started.runs.lock().unwrap().len(), 1);
+    let project = lead::read_thread(&home, &lead::current_thread(&home, &alpha).unwrap());
+    assert!(project.iter().any(|e| matches!(e, LeadEvent::Review { plan_id: id, verdict: Verdict::Approve, notes, .. } if *id == plan_id && notes == "설계와 맞음")));
+    assert!(project.iter().any(|e| matches!(e, LeadEvent::Dispatch { plan_id: id, yolo: false, .. } if *id == plan_id)));
+    assert!(lead::read_thread(&home, &thread).iter().any(|e| matches!(e, LeadEvent::Review { verdict: Verdict::Approve, .. })));
+
+    // Revise: the notes go back to the thread that made the plan, at most twice.
+    let (spawner, seen) = fake_by_folder(vec![("beta", claude_answer("p", &plan_answer(good_plan()))), ("projects", claude_answer("o", &review_answer("revise", "테스트 범위를 넓혀 주세요")))]);
+    forward_with(&home, &thread, 1, spawner.as_ref(), &started).unwrap();
+    assert_eq!(*started.forwards.lock().unwrap(), [(thread.clone(), 2)]);
+    let revision = lead::read_thread(&home, &thread).into_iter().filter(|e| matches!(e, LeadEvent::Forward { .. })).nth(2).unwrap();
+    assert!(matches!(&revision, LeadEvent::Forward { text, revision: Some(_), proposal: Some(_), .. } if text == "테스트 범위를 넓혀 주세요"));
+    forward_with(&home, &thread, 2, spawner.as_ref(), &started).unwrap();
+    assert!(seen.lock().unwrap().iter().any(|s| s.stdin.as_deref().unwrap().contains("[전체 총괄이 넘긴 요청") && s.stdin.as_deref().unwrap().contains("테스트 범위를 넓혀")));
+    forward_with(&home, &thread, 3, spawner.as_ref(), &started).unwrap();
+    assert_eq!(started.forwards.lock().unwrap().len(), 2);
+    assert!(lead::read_thread(&home, &thread).iter().any(|e| matches!(e, LeadEvent::Warning { text, .. } if text.contains("2번을 넘어"))));
+    let beta_thread = lead::current_thread(&home, &beta).unwrap();
+    let beta_events = lead::read_thread(&home, &beta_thread);
+    assert_eq!(beta_events.iter().filter(|e| matches!(e, LeadEvent::Review { verdict: Verdict::Revise, .. })).count(), 3);
+    assert!(!beta_events.iter().any(|e| matches!(e, LeadEvent::Dispatch { .. })));
+    assert_eq!(started.runs.lock().unwrap().len(), 1);
+}
+
+fn overall_review_limits() {
+    let (home, root, alpha, _) = setup_overall("overall-review-limits");
+    init_git(&alpha);
+    let (source, _) = fake(claude_answer("o", &forward_block(&[(&alpha, "README 정리")])));
+    let send_on = |text: &str| {
+        let events = lead::send(&home, &request(&root, text), source.as_ref()).unwrap();
+        lead::overall::send_on(&home, &proposal(&events), &|_, _| Ok(())).unwrap();
+        lead::read_thread(&home, &lead::current_thread(&home, &root).unwrap()).iter().filter(|e| matches!(e, LeadEvent::Forward { .. })).count() - 1
+    };
+    let thread = |home: &Path| lead::current_thread(home, &root).unwrap();
+    let started = Started::default();
+    let (spawner, _) = fake_by_folder(vec![("alpha", claude_answer("p", &plan_answer(good_plan()))), ("projects", claude_answer("o", &review_answer("approve", "")))]);
+    // The daily budget off: approved, yet not run.
+    o_core::usage::budget::write_enabled(&home, false).unwrap();
+    let index = send_on("진행");
+    forward_with(&home, &thread(&home), index, spawner.as_ref(), &started).unwrap();
+    assert!(started.runs.lock().unwrap().is_empty());
+    let project = lead::read_thread(&home, &lead::current_thread(&home, &alpha).unwrap());
+    assert!(auto_reason(&project, "예산"));
+    assert!(lead::read_thread(&home, &thread(&home)).iter().any(|e| matches!(e, LeadEvent::Warning { text, .. } if text.contains("승인한 계획을 실행하지 않았습니다"))));
+    // A stopped overall thread applies no verdict.
+    o_core::usage::budget::write_enabled(&home, true).unwrap();
+    let index = send_on("다시");
+    let overall = thread(&home);
+    let stop = lead::thread_dir(&home, &overall).join("stop-all-at");
+    let (stopper, _) = fake_by_folder(vec![("alpha", claude_answer("p", &plan_answer(good_plan()))), ("projects", claude_answer("o", &review_answer("approve", "")))]);
+    let stopping: Arc<Spawner> = {
+        let stop = stop.clone();
+        Arc::new(move |spec: &LaunchSpec, cwd: &str| {
+            if Path::new(cwd).file_name().is_some_and(|n| n == "projects") { std::fs::write(&stop, (Utc::now() + chrono::Duration::seconds(1)).to_rfc3339()).unwrap(); }
+            stopper(spec, cwd)
+        })
+    };
+    forward_with(&home, &overall, index, stopping.as_ref(), &started).unwrap();
+    assert!(started.runs.lock().unwrap().is_empty());
+    assert!(lead::read_thread(&home, &overall).iter().any(|e| matches!(e, LeadEvent::Warning { text, .. } if text.contains("중지"))));
 }
 
 fn overall_cancelled_forwards() {
     for replace in [false, true] {
         let (home, root, alpha, _) = setup_overall(if replace { "forward-replaced" } else { "forward-stopped" });
         let (source, _) = fake(claude_answer("o", &forward_block(&[(&alpha, "작업")])));
-        lead::send(&home, &request(&root, "진행"), source.as_ref()).unwrap();
+        let events = lead::send(&home, &request(&root, "진행"), source.as_ref()).unwrap();
+        lead::overall::send_on(&home, &proposal(&events), &|_, _| Ok(())).unwrap();
         let thread = lead::current_thread(&home, &root).unwrap();
         let target = lead::new_thread(&home, &alpha).unwrap();
         let (spawner, seen) = fake(claude_answer("p", "완료"));
+        let started = Started::default();
 
         if replace {
             lead::new_thread(&home, &root).unwrap();
-            let sent = lead::overall::forward(&home, &thread, 0, spawner.as_ref()).unwrap();
+            let sent = forward_with(&home, &thread, 0, spawner.as_ref(), &started).unwrap();
             assert!(sent.iter().any(|e| matches!(e, LeadEvent::User { origin: Some(origin), .. } if origin == "overall")));
-            lead::send(&home, &SendRequest { thread: Some(&thread), ..request(&root, "다음 전달") }, source.as_ref()).unwrap();
+            let events = lead::send(&home, &SendRequest { thread: Some(&thread), ..request(&root, "다음 전달") }, source.as_ref()).unwrap();
+            lead::overall::send_on(&home, &proposal(&events), &|_, _| Ok(())).unwrap();
             lead::close(&home, &thread).unwrap();
             let (spawner, seen) = fake(claude_answer("p", "must not run"));
-            assert!(lead::overall::forward(&home, &thread, 1, spawner.as_ref()).is_err());
+            assert!(forward_with(&home, &thread, 1, spawner.as_ref(), &started).is_err());
             assert!(seen.lock().unwrap().is_empty());
             continue;
         } else {
@@ -276,10 +483,10 @@ fn overall_cancelled_forwards() {
             lock.lock().unwrap();
             std::thread::scope(|scope| {
                 let (ready, wait) = std::sync::mpsc::channel();
-                let (home, thread, spawner) = (&home, &thread, &spawner);
+                let (home, thread, spawner, started) = (&home, &thread, &spawner, &started);
                 let forward = scope.spawn(move || {
                     ready.send(()).unwrap();
-                    lead::overall::forward(home, thread, 0, spawner.as_ref())
+                    forward_with(home, thread, 0, spawner.as_ref(), started)
                 });
                 wait.recv().unwrap();
                 // Cancellation reaches the queued forward before it can acquire current.lock.
@@ -295,8 +502,9 @@ fn overall_cancelled_forwards() {
         if !replace {
             let stopped = chrono::DateTime::parse_from_rfc3339(&std::fs::read_to_string(lead::thread_dir(&home, &thread).join("stop-all-at")).unwrap()).unwrap();
             wait_until("the next turn's timestamp after cancellation", || Utc::now().timestamp_millis() > stopped.timestamp_millis());
-            lead::send(&home, &request(&root, "다시 진행"), source.as_ref()).unwrap();
-            let sent = lead::overall::forward(&home, &thread, 1, spawner.as_ref()).unwrap();
+            let events = lead::send(&home, &request(&root, "다시 진행"), source.as_ref()).unwrap();
+            lead::overall::send_on(&home, &proposal(&events), &|_, _| Ok(())).unwrap();
+            let sent = forward_with(&home, &thread, 1, spawner.as_ref(), &started).unwrap();
             assert_eq!(sent.iter().filter(|e| matches!(e, LeadEvent::User { origin: Some(o), .. } if o == "overall")).count(), 1);
             assert_eq!(seen.lock().unwrap().len(), 1);
         }
@@ -380,18 +588,18 @@ fn stale_plan_refused() {
     let (spawner, _) = fake(claude_answer("s", &plan_answer(good_plan())));
     let first = plans(&lead::send(&home, &request(&project, "first"), spawner.as_ref()).unwrap()).remove(0).0;
     let second = plans(&lead::send(&home, &request(&project, "second"), spawner.as_ref()).unwrap()).remove(0).0;
-    let start = |_: &str| -> std::io::Result<()> { panic!("stale plans must not start") };
-    assert!(matches!(lead::dispatch(&home, &first, RunMode::of(Profile::Own), &start), Err(DispatchError::Other(m)) if m.contains("설계가 변경")));
+    let start = |_: &str, _: &o_core::run::input::RunInput| -> std::io::Result<()> { panic!("stale plans must not start") };
+    assert!(matches!(lead::dispatch(&home, &first, RunMode::default(), None, &start), Err(DispatchError::Other(m)) if m.contains("설계가 변경")));
     let (reply, _) = fake(claude_answer("s", "답변"));
     lead::send(&home, &request(&project, "추가 질문"), reply.as_ref()).unwrap();
-    assert!(matches!(lead::dispatch(&home, &second, RunMode::of(Profile::Own), &start), Err(DispatchError::Other(m)) if m.contains("설계가 변경")));
+    assert!(matches!(lead::dispatch(&home, &second, RunMode::default(), None, &start), Err(DispatchError::Other(m)) if m.contains("설계가 변경")));
     let latest = plans(&lead::send(&home, &request(&project, "실행할 계획"), spawner.as_ref()).unwrap()).remove(0).0;
     let original = lead::current_thread(&home, &project).unwrap();
     lead::new_thread(&home, &project).unwrap();
-    assert!(lead::dispatch(&home, &latest, RunMode::of(Profile::Own), &|_| Ok(())).is_ok());
+    assert!(lead::dispatch(&home, &latest, RunMode::default(), None, &|_, _| Ok(())).is_ok());
     let latest = plans(&lead::send(&home, &SendRequest { thread: Some(&original), ..request(&project, "다음 계획") }, spawner.as_ref()).unwrap()).remove(0).0;
     lead::close(&home, &original).unwrap();
-    assert!(matches!(lead::dispatch(&home, &latest, RunMode::of(Profile::Own), &start), Err(DispatchError::Other(_))));
+    assert!(matches!(lead::dispatch(&home, &latest, RunMode::default(), None, &start), Err(DispatchError::Other(_))));
 }
 
 fn temp(name: &str) -> PathBuf {
@@ -556,7 +764,7 @@ fn plan_answer(plan: Value) -> String {
 }
 
 fn good_plan() -> Value {
-    json!({ "title": "README 한 줄", "cards": [{ "id": "docs", "provider": "claude", "effort": "low", "task": "README.md 끝에 한 줄 추가" }] })
+    json!({ "title": "README 한 줄", "cards": [{ "id": "docs", "provider": "claude", "model": "test-model", "effort": "low", "task": "README.md 끝에 한 줄 추가" }] })
 }
 
 fn init_git(project: &str) {
@@ -573,6 +781,28 @@ fn lead_child_marker() {
     let (spawner, _) = fake(claude_answer("session", "{agent-role}"));
     let events = lead::send(&home, &request(&project, "확인"), spawner.as_ref()).unwrap();
     assert!(events.iter().any(|e| matches!(e, LeadEvent::Reply { text, .. } if text == "lead")));
+}
+
+/// ADR-0035 개정 1: a lead turn in 구독만 with an authentication variable on its launch does not
+/// start and says which by name; in 경고만 it answers. The variable is a placeholder on the launch only.
+fn lead_subscription_mode() {
+    use o_core::agents::billing;
+    let (home, project) = setup("lead-billing");
+    let (inner, seen) = fake(claude_answer("session", "답"));
+    let spawner: Arc<Spawner> = Arc::new(move |spec: &LaunchSpec, cwd: &str| {
+        let mut command = inner(spec, cwd)?;
+        command.env("ANTHROPIC_AUTH_TOKEN", "placeholder-not-a-key");
+        Ok(command)
+    });
+    billing::write_mode(&home, "subscription").unwrap();
+    let events = lead::send(&home, &request(&project, "확인"), spawner.as_ref()).unwrap();
+    assert!(events.iter().any(|e| matches!(e, LeadEvent::Error { text, .. } if text.contains("구독만") && text.contains("ANTHROPIC_AUTH_TOKEN"))), "{events:?}");
+    assert!(!events.iter().any(|e| matches!(e, LeadEvent::Reply { .. })));
+    assert!(!serde_json::to_string(&events).unwrap().contains("placeholder-not-a-key"));
+    billing::write_mode(&home, "warn").unwrap();
+    let events = lead::send(&home, &request(&project, "다시"), spawner.as_ref()).unwrap();
+    assert!(events.iter().any(|e| matches!(e, LeadEvent::Reply { text, .. } if text == "답")), "{events:?}");
+    assert!(!seen.lock().unwrap().is_empty());
 }
 
 fn live_tool_progress() {
@@ -729,7 +959,7 @@ fn autorun() {
     init_git(&project);
     let (spawner, _) = fake(claude_answer("session", &plan_answer(good_plan())));
     let starts = AtomicUsize::new(0);
-    let start = |_: &str| { starts.fetch_add(1, Ordering::SeqCst); Ok(()) };
+    let start = |_: &str, _: &o_core::run::input::RunInput| { starts.fetch_add(1, Ordering::SeqCst); Ok(()) };
     let normal = lead::send_with_autorun(&home, &request(&project, "계획"), spawner.as_ref(), &start).unwrap();
     assert!(normal.iter().any(|e| matches!(e, LeadEvent::AutoRun { reason: Some(_), .. })));
     assert_eq!(starts.load(Ordering::SeqCst), 0);
@@ -749,6 +979,10 @@ fn autorun() {
     let agy = lead::send_with_scheduled_autorun(&agy_home, &request(&agy_project, "예약"), agy_spawner.as_ref(), &start).unwrap();
     assert!(agy.iter().any(|e| matches!(e, LeadEvent::AutoRun { reason: Some(reason), .. } if reason.contains("Antigravity"))));
     assert!(!agy.iter().any(|e| matches!(e, LeadEvent::Dispatch { .. })));
+    o_core::agents::agy::set(&agy_home, o_core::agents::agy::Change { workers: Some(true), ack: Some(true), ..Default::default() }).unwrap();
+    let agy_enabled = lead::send_with_scheduled_autorun(&agy_home, &request(&agy_project, "예약"), agy_spawner.as_ref(), &start).unwrap();
+    assert!(agy_enabled.iter().any(|e| matches!(e, LeadEvent::AutoRun { reason: Some(reason), .. } if reason.contains("예약에서는 Antigravity"))));
+    assert!(!agy_enabled.iter().any(|e| matches!(e, LeadEvent::Dispatch { .. })));
     let agy_lead = SendRequest { provider: ProviderId::Agy, ..request(&agy_project, "예약") };
     assert!(lead::send_with_scheduled_autorun(&agy_home, &agy_lead, agy_spawner.as_ref(), &start).is_err());
     assert!(lead::send(&agy_home, &agy_lead, agy_spawner.as_ref()).unwrap_err().contains("Antigravity"));
@@ -779,12 +1013,46 @@ fn autorun() {
     assert_eq!(starts.load(Ordering::SeqCst), 1);
 }
 
+fn scheduled_run_mode_recorded() {
+    use o_core::run::{events::CardStatus, runner, store};
+    for scheduled in [false, true] {
+        let (home, project) = setup(if scheduled { "scheduled-mode" } else { "ordinary-mode" });
+        init_git(&project);
+        let (lead_cli, _) = fake(claude_answer("lead", &plan_answer(good_plan())));
+        let (worker_cli, _) = fake(claude_answer("worker", "완료"));
+        let start = |run_id: &str, input: &o_core::run::input::RunInput| {
+            assert_eq!(store::is_scheduled(&home, run_id), scheduled);
+            assert_eq!(input.scheduled(), scheduled);
+            assert_eq!(input.mode().yolo, !scheduled);
+            std::fs::write(store::run_dir(&home, run_id).join("plan.json"), "{}")?;
+            let _ = std::fs::remove_file(store::run_dir(&home, run_id).join("scheduled"));
+            let _ = std::fs::remove_file(store::run_dir(&home, run_id).join("yolo"));
+            assert_eq!(runner::run_input(input, Arc::clone(&worker_cli))?, CardStatus::Done);
+            Ok(())
+        };
+        let req = SendRequest { yolo: !scheduled, ..request(&project, "실행") };
+        let events = if scheduled {
+            lead::send_with_scheduled_autorun(&home, &req, lead_cli.as_ref(), &start)
+        } else {
+            lead::send_with_autorun(&home, &req, lead_cli.as_ref(), &start)
+        }.unwrap();
+        let run_id = events.iter().find_map(|event| match event {
+            LeadEvent::Dispatch { run_id, .. } => Some(run_id),
+            _ => None,
+        }).expect("the plan started");
+        let recorded = store::read_event_values(&home, run_id);
+        let mode = recorded.iter().find(|event| event["t"] == "run.mode").expect("the runner recorded its mode");
+        assert_eq!(mode.get("scheduled"), scheduled.then_some(&json!(true)));
+        assert_eq!(mode["yolo"], !scheduled);
+    }
+}
+
 fn auto_reason(events: &[LeadEvent], part: &str) -> bool {
     events.iter().any(|e| matches!(e, LeadEvent::AutoRun { reason: Some(reason), .. } if reason.contains(part)))
 }
 
 fn titled_plan(title: &str) -> Value {
-    json!({ "title": title, "cards": [{ "id": "docs", "provider": "claude", "effort": "low", "task": "README.md 끝에 한 줄 추가" }] })
+    json!({ "title": title, "cards": [{ "id": "docs", "provider": "claude", "model": "test-model", "effort": "low", "task": "README.md 끝에 한 줄 추가" }] })
 }
 
 fn autorun_failures_not_counted() {
@@ -794,7 +1062,7 @@ fn autorun_failures_not_counted() {
     let (spawner, _) = fake(claude_answer("session", &plan_answer(good_plan())));
     let (attempts, fail) = (AtomicUsize::new(0), AtomicBool::new(true));
     // `o` missing or the start callback failing both come back as the start's error.
-    let start = |_: &str| {
+    let start = |_: &str, _: &o_core::run::input::RunInput| {
         attempts.fetch_add(1, Ordering::SeqCst);
         if fail.load(Ordering::SeqCst) { Err(std::io::Error::new(std::io::ErrorKind::NotFound, "o 실행 파일 없음")) } else { Ok(()) }
     };
@@ -850,7 +1118,7 @@ fn autorun_new_thread_cancels() {
     let (entered, release) = (home.join("entered"), home.join("release"));
     let spawner = gated(claude_answer("session", &plan_answer(good_plan())), entered.clone(), release.clone());
     let starts = AtomicUsize::new(0);
-    let start = |_: &str| { starts.fetch_add(1, Ordering::SeqCst); Ok(()) };
+    let start = |_: &str, _: &o_core::run::input::RunInput| { starts.fetch_add(1, Ordering::SeqCst); Ok(()) };
     let original = lead::start(&home, &project).unwrap();
     let yolo = SendRequest { thread: Some(&original), yolo: true, ..request(&project, "진행") };
     let events = std::thread::scope(|scope| {
@@ -889,7 +1157,7 @@ fn autorun_newer_request_wins() {
         let spawner = gated(claude_answer("session", &plan_answer(good_plan())), entered.clone(), release.clone());
         let (later, _) = fake_slow(claude_answer("session", "새 요청에 답합니다"), 500);
         let starts = AtomicUsize::new(0);
-        let start = |_: &str| { starts.fetch_add(1, Ordering::SeqCst); Ok(()) };
+        let start = |_: &str, _: &o_core::run::input::RunInput| { starts.fetch_add(1, Ordering::SeqCst); Ok(()) };
         let yolo = SendRequest { yolo: true, ..request(&project, "진행") };
         let events = std::thread::scope(|scope| {
             let turn = scope.spawn(|| lead::send_with_autorun(&home, &yolo, spawner.as_ref(), &start));
@@ -919,7 +1187,7 @@ fn autorun_newer_request_wins() {
 }
 
 fn request<'a>(project: &'a str, text: &'a str) -> SendRequest<'a> {
-    SendRequest { project, thread: None, provider: ProviderId::Claude, model: None, effort: Some("low"), text, attach: &[], fresh: false, clean: None, yolo: false }
+    SendRequest { project, thread: None, provider: ProviderId::Claude, model: None, effort: Some("low"), text, attach: &[], fresh: false, yolo: false }
 }
 
 fn plans(events: &[LeadEvent]) -> Vec<(String, Value, bool, Vec<String>)> {
@@ -959,13 +1227,25 @@ fn plan_blocks() {
 }
 
 fn prompts() {
-    let input = PromptInput { project: "C:/p", text: "할 일", attachments: &[], budget: &["codex 여유 있음".into()], runs: &[], runs_file: None, runs_error: None, result_tools: false, resumed: false, history: &[], missed: &[], design: None, yolo: false, approvals: false, overview: None, forwarded: false };
+    let input = PromptInput { project: "C:/p", text: "할 일", attachments: &[], agy_workers_allowed: false, budget: &["codex 여유 있음".into()], runs: &[], runs_file: None, runs_error: None, result_tools: false, resumed: false, history: &[], missed: &[], design: None, yolo: false, approvals: false, overview: None, forwarded: false, review: None };
     let first = build(&input);
     for part in ["[O 총괄]", "프로젝트: C:/p", "```o-plan", "읽기만", "codex 여유 있음", "사용자:\n할 일"] {
         assert!(first.contains(part), "{part}");
     }
     let next = build(&PromptInput { resumed: true, budget: &[], ..input });
+    let enabled = build(&PromptInput { agy_workers_allowed: true, ..input });
+    assert!(enabled.contains("claude|codex|agy|opencode|devin") && enabled.contains("완료 파일") && enabled.contains("후속 지시를 받지"));
+    assert!(first.contains("작업 에이전트가 꺼져"));
     assert!(!next.contains("```o-plan") && next.ends_with("사용자:\n할 일"));
+    let (home, project) = setup("plan-notice");
+    let mut plan = good_plan();
+    plan["cards"][0]["provider"] = json!("devin");
+    let (plan, violations, notices) = lead::check_lead_plan(&home, &project, plan);
+    assert!(violations.is_empty());
+    let event = LeadEvent::Plan { at: Utc::now().to_rfc3339(), plan_id: "p".into(), plan, ok: true, violations, notices };
+    let stored = serde_json::to_value(event).unwrap();
+    // ADR-0052: every card runs with the person's own setup, so Devin needs no notice about it.
+    assert!(stored["notices"].as_array().unwrap().iter().all(|n| !n.as_str().unwrap().contains("평소 프로필")), "{stored}");
 }
 
 fn send_records_a_plan() {
@@ -977,7 +1257,7 @@ fn send_records_a_plan() {
         .map(|e| match e {
             LeadEvent::User { .. } => "user",
             LeadEvent::Session { .. } => "session",
-            LeadEvent::Usage { .. } => "usage",
+            LeadEvent::Usage { .. } | LeadEvent::UsageSettled { .. } => "usage",
             LeadEvent::Reply { .. } => "reply",
             LeadEvent::Plan { .. } => "plan",
             LeadEvent::Error { .. } => "error",
@@ -993,9 +1273,7 @@ fn send_records_a_plan() {
     assert!(ok, "{violations:?}");
     assert!(plan_id.ends_with("-p1"));
     assert_eq!(plan["project"], project.as_str());
-    if let Some(LeadEvent::Usage { input, cached, output, .. }) = events.iter().find(|e| matches!(e, LeadEvent::Usage { .. })) {
-        assert_eq!((*input, *cached, *output), (15.0, 100.0, 20.0));
-    }
+    assert!(events.iter().any(|e| matches!(e, LeadEvent::UsageSettled { usage, .. } if (usage.input, usage.cached, usage.output) == (15.0, 100.0, 20.0) && !usage.complete)));
     // Saved, and counted as planning overhead.
     let thread = lead::current_thread(&home, &project).unwrap();
     assert_eq!(lead::read_thread(&home, &thread).len(), 7);
@@ -1053,7 +1331,7 @@ fn policy_refusal_stored() {
     let (plan_id, _, ok, rules) = plans(&events).remove(0);
     assert!(!ok);
     assert!(rules.contains(&"unsupported-field".to_string()) && rules.contains(&"unknown-provider".to_string()), "{rules:?}");
-    let refused = lead::dispatch(&home, &plan_id, RunMode::of(Profile::Own), &|_| panic!("a refused plan must not start"));
+    let refused = lead::dispatch(&home, &plan_id, RunMode::default(), None, &|_, _| panic!("a refused plan must not start"));
     assert!(matches!(refused, Err(DispatchError::Blocked(v)) if !v.is_empty()));
     // A malformed block is an error on record, not a plan.
     let (spawner, _) = fake(claude_answer("s", "```o-plan\n{ broken\n```"));
@@ -1101,22 +1379,23 @@ fn dispatch_once() {
     let events = lead::send(&home, &request(&project, "해 줘"), spawner.as_ref()).unwrap();
     let plan_id = plans(&events).remove(0).0;
     let started = Mutex::new(Vec::new());
-    let start = |run: &str| -> std::io::Result<()> {
+    let start = |run: &str, _: &o_core::run::input::RunInput| -> std::io::Result<()> {
         started.lock().unwrap().push(run.to_string());
         Ok(())
     };
     let untracked = Path::new(&project).join("uncommitted.txt");
     std::fs::write(&untracked, "user edit").unwrap();
-    assert!(matches!(lead::dispatch(&home, &plan_id, RunMode::of(Profile::ProjectO), &start), Err(DispatchError::Other(m)) if m.contains("커밋하지 않은")));
+    assert!(matches!(lead::dispatch(&home, &plan_id, RunMode::default(), None, &start), Err(DispatchError::Other(m)) if m.contains("커밋하지 않은")));
     assert!(started.lock().unwrap().is_empty());
     std::fs::remove_file(untracked).unwrap();
-    let done = lead::dispatch(&home, &plan_id, RunMode::of(Profile::ProjectO), &start).ok().unwrap();
+    let done = lead::dispatch(&home, &plan_id, RunMode::default(), None, &start).ok().unwrap();
     assert_eq!(*started.lock().unwrap(), vec![done.run_id.clone()]);
     assert_eq!(done.cards, ["docs"]);
     assert!(home.join("runs").join(&done.run_id).join("plan.json").exists());
-    assert!(home.join("runs").join(&done.run_id).join("clean").exists());
+    // ADR-0052: no run is marked as a project_O profile run any more.
+    assert!(!home.join("runs").join(&done.run_id).join("clean").exists());
     assert!(home.join("runs").join(&done.run_id).join("isolated-worktrees").exists());
-    let again = lead::dispatch(&home, &plan_id, RunMode::of(Profile::Own), &start);
+    let again = lead::dispatch(&home, &plan_id, RunMode::default(), None, &start);
     assert!(matches!(again, Err(DispatchError::Other(m)) if m.contains("이미 실행")));
     assert_eq!(started.lock().unwrap().len(), 1);
     use o_core::run::events::{CardStatus, OEvent};
@@ -1126,13 +1405,13 @@ fn dispatch_once() {
     let thread = lead::current_thread(&home, &project).unwrap();
     let retry_mark = home.join("leads").join(thread).join("dispatched").join(format!("{plan_id}.retry"));
     std::fs::write(&retry_mark, "unrecorded-run").unwrap();
-    assert!(matches!(lead::dispatch(&home, &plan_id, RunMode::of(Profile::Own), &start), Err(DispatchError::Other(m)) if m.contains("확인할 수 없어")));
+    assert!(matches!(lead::dispatch(&home, &plan_id, RunMode::default(), None, &start), Err(DispatchError::Other(m)) if m.contains("확인할 수 없어")));
     std::fs::remove_file(retry_mark).unwrap();
-    let retried = lead::dispatch(&home, &plan_id, RunMode::of(Profile::ProjectO), &start).ok().expect("failed run can be retried");
+    let retried = lead::dispatch(&home, &plan_id, RunMode::default(), None, &start).ok().expect("failed run can be retried");
     assert_ne!(retried.run_id, done.run_id);
     assert_eq!(started.lock().unwrap().len(), 2);
-    assert!(matches!(lead::dispatch(&home, &plan_id, RunMode::of(Profile::Own), &start), Err(DispatchError::Other(m)) if m.contains("이미 실행")));
-    assert!(matches!(lead::dispatch(&home, "nope", RunMode::of(Profile::Own), &start), Err(DispatchError::Other(_))));
+    assert!(matches!(lead::dispatch(&home, &plan_id, RunMode::default(), None, &start), Err(DispatchError::Other(m)) if m.contains("이미 실행")));
+    assert!(matches!(lead::dispatch(&home, "nope", RunMode::default(), None, &start), Err(DispatchError::Other(_))));
     // The next turn hears how the dispatched run is doing.
     let (spawner, seen) = fake(claude_answer("s", "확인했습니다"));
     lead::send(&home, &request(&project, "어떻게 됐어?"), spawner.as_ref()).unwrap();
@@ -1144,7 +1423,7 @@ fn dispatch_non_git() {
     let (spawner, _) = fake(claude_answer("s", &plan_answer(good_plan())));
     let events = lead::send(&home, &request(&project, "해 줘"), spawner.as_ref()).unwrap();
     let plan_id = plans(&events).remove(0).0;
-    let done = lead::dispatch(&home, &plan_id, RunMode::of(Profile::Own), &|_| Ok(())).ok().expect("non-Git plan dispatch");
+    let done = lead::dispatch(&home, &plan_id, RunMode::default(), None, &|_, _| Ok(())).ok().expect("non-Git plan dispatch");
     assert!(home.join("runs").join(done.run_id).join("isolated-worktrees").exists());
     assert!(!Path::new(&project).join(".git").exists());
 }
@@ -1329,7 +1608,7 @@ fn tab_states() {
     assert_eq!(shown["threads"][1]["state"], "idle");
     assert_eq!(shown["projects"][0]["state"], "waiting");
     let plan = plans(&events).remove(0).0;
-    let dispatched = lead::dispatch(&home, &plan, RunMode::of(Profile::Own), &|_| Ok(())).ok().unwrap();
+    let dispatched = lead::dispatch(&home, &plan, RunMode::default(), None, &|_, _| Ok(())).ok().unwrap();
     assert_eq!(lead::show(&home, Some(&project), None).unwrap()["threads"][0]["state"], "working");
     assert_eq!(lead::show(&home, Some(&project), None).unwrap()["projects"][0]["state"], "working");
     let (spawner, _) = fake(claude_answer("title", "```o-ask\n{\"questions\":[{\"question\":\"어느 쪽?\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]}\n```"));
@@ -1528,6 +1807,16 @@ fn refused_requests() {
     assert!(lead::start(&home, &home_text).is_err());
     assert!(lead::start(&home, &user_home.to_string_lossy()).is_err());
     assert!(lead::start(&home, &project).is_ok());
+    let config = Path::new(&project).join(".codex");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "[mcp_servers.fixture]\ncommand = \"never-run\"\n").unwrap();
+    let codex = SendRequest { provider: ProviderId::Codex, ..request(&project, "a") };
+    let error = lead::send(&home, &codex, spawner.as_ref()).unwrap_err();
+    assert!(error.contains("프로젝트 설정·MCP"));
+    assert!(seen.lock().unwrap().is_empty(), "even the app-server probe must not start");
+    assert!(lead::check_request(&home, &SendRequest { yolo: true, ..codex }).is_ok());
+    std::fs::write(config.join("config.toml"), "include_collaboration_mode_instructions=false\n[agents]\nenabled=false\n[features]\nmulti_agent=false\n").unwrap();
+    assert!(lead::check_request(&home, &codex).is_ok(), "collaboration settings do not prevent the representative's lead");
 }
 
 fn api_keys_inherited() {
@@ -1881,6 +2170,13 @@ fn round_trip() {
     lead::send(&home, &request(&project, "좋아"), claude.as_ref()).unwrap();
     let prompt = seen.lock().unwrap()[2].stdin.clone().unwrap();
     assert!(!prompt.contains("main 브랜치는 절대"), "{prompt}");
+    // A resumed CLI that never started heard nothing: the next turn tells it that message too.
+    let (dead, _) = fake(Vec::new());
+    let events = lead::send(&home, &request(&project, "테스트도 넣어 줘"), dead.as_ref()).unwrap();
+    assert!(!events.iter().any(|e| matches!(e, LeadEvent::Seen { .. })), "{events:?}");
+    lead::send(&home, &request(&project, "다시 보냅니다"), claude.as_ref()).unwrap();
+    let prompt = seen.lock().unwrap()[3].stdin.clone().unwrap();
+    assert!(prompt.contains("테스트도 넣어 줘"), "{prompt}");
 }
 /// `leads/current.json` (project → its thread) is replaced whole. One that cannot be read is
 /// not taken as empty: a new thread is not started over it (which dropped every other

@@ -42,7 +42,7 @@ fn stop_all_stops_closed_tab_and_standalone_runs_only_in_its_project() {
     let dispatched = live_run(&home, &project);
     let event = LeadEvent::Dispatch {
         at: Utc::now().to_rfc3339(), plan_id: format!("{closed}-1"), run_id: dispatched.clone(),
-        clean: false, profile: None, yolo: false,
+        clean: false, yolo: false,
     };
     let mut events = OpenOptions::new().append(true).open(lead::thread_dir(&home, &closed).join("events.jsonl")).unwrap();
     writeln!(events, "{}", serde_json::to_string(&event).unwrap()).unwrap();

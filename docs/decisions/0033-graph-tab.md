@@ -1,6 +1,6 @@
 # ADR-0033: Graph 탭 — 프로젝트 코드 그래프를 3D로 보고, grafly 기능을 `o graph`로 가져온다
 
-- 상태: 채택
+- 상태: 채택. Grafly 설치 방식은 [ADR-0051](0051-bundled-grafly.md)로 변경.
 - 날짜: 2026-11-08
 - 별도 승인 대기 없음 (ADR-0012)
 - 관련: [ADR-0019](0019-navigation-images-schedules.md)(왼쪽은 전체), [ADR-0032](0032-overall-lead.md)(전체 총괄), [ADR-0004](0004-daily-usage-budget.md)(하루 예산)
@@ -8,7 +8,7 @@
 ## 배경
 
 - 대표 요청: 왼쪽 위에 Graph 카테고리를 두고, 전체 프로젝트 그래프에서 프로젝트별 그래프로 뻗어 가는 3D 그래프를 본다. 작업 중인 곳과 그 연결 경로가 빛나고, 효과는 켜고 끌 수 있다.
-- grafly(별도 도구, 저장소는 아직 공개되지 않았다)는 코드를 파싱해 `.grafly/.graph/wiring.json`(노드·간선)을 만들고, LLM 없이 호출 관계(`callers`), 변경 영향(`blast`), 파일 API(`skeleton`), 저장소 개요(`map`)를 답한다. `--deep`의 개념 요약·영역 이름 짓기만 LLM을 쓴다.
+- grafly(별도 도구)는 코드를 파싱해 `.grafly/.graph/wiring.json`(노드·간선)을 만들고, LLM 없이 호출 관계(`callers`), 변경 영향(`blast`), 파일 API(`skeleton`), 저장소 개요(`map`)를 답한다. `--deep`의 개념 요약·영역 이름 짓기만 LLM을 쓴다.
 - grafly의 에이전트 Deep(`deepidx`)은 로그인된 Claude·Codex CLI를 쓰지만 모델이 코드에 고정돼 있다(Claude `haiku`, Codex `luna` 계열). 대표는 기본 모델을 Codex `gpt-6.1-terra`, Claude `sonnet`(Sonnet 5.5)으로 두고 바꿀 수 있기를 원한다.
 
 ## 결정
@@ -24,7 +24,7 @@
 | 3D 화면용 그래프, 빛나는 노드·경로 | O(`git status` + 영향 범위 계산) | 없음 |
 | 영역 이름 짓기, 개념 요약 (Deep) | O가 사람이 고른 공식 CLI·모델을 읽기 전용·도구 없이 한 번 호출 | **사용** (사용자 구독 차감) |
 
-grafly가 설치되지 않았거나 인덱스가 없으면 화면은 그 사실과 "인덱스 만들기"를 보여 준다. O는 grafly를 내려받거나 설치하지 않는다. Graph 탭을 쓰려면 grafly를 따로 설치해 PATH에 둬야 한다. grafly가 없으면 화면은 "grafly가 설치되어 있지 않습니다"를 보여 주고, 다른 기능은 그대로 쓸 수 있다.
+Windows 설치 파일은 Grafly와 실행 환경을 포함한다(ADR-0051). 포함된 파일이 없는 개발 환경 등에서는 별도 설치된 Grafly를 찾는다. Grafly가 없거나 프로젝트 인덱스가 없으면 화면은 그 사실을 안내하며 다른 기능은 그대로 쓸 수 있다.
 
 ### CLI (`o graph`)
 
@@ -84,7 +84,7 @@ interface GraphLink {
 
 - 그래프 화면의 "Deep" 버튼. 처음 누를 때 "LLM 사용량이 차감됩니다. 상위 모델일수록 차감량이 늘어납니다"와 "다음부터 안 보기"를 보여 준다(설정 `warnDeep`).
 - 한 번 누르면 공식 CLI를 **한 번** 부른다: 영역 목록(폴더, 파일 수, 대표 파일, 연결 많은 심볼과 grafly 요약)을 주고 `{"areas":[{"id","name","summary"}]}` JSON을 받는다. 영역은 최대 40개, 이름 24자·요약 200자 이내, 목록에 없는 id는 버린다.
-- 실행: Codex `exec --sandbox read-only --skip-git-repo-check --ephemeral`(셸·웹·플러그인 끔), Claude `-p --tools "" --strict-mcp-config` 빈 MCP, 프로젝트 훅 끔. 임시 폴더에서 돌고, 창은 숨기고, 10분 제한. 자식 프로세스의 인증 환경은 ADR-0035를 따른다. `--profile project-o`(기본)면 깨끗한 프로필.
+- 실행: Codex `exec --sandbox read-only --skip-git-repo-check --ephemeral`(셸·웹·플러그인 끔), Claude `-p --tools "" --strict-mcp-config` 빈 MCP, 프로젝트 훅 끔. 임시 폴더에서 돌고, 창은 숨기고, 10분 제한. 자식 프로세스의 인증 환경은 ADR-0035를 따른다. `--profile project-o`(기본)면 깨끗한 프로필. (대체됨([ADR-0052](0052-remove-project-o-profile.md)): `--profile`은 없어졌고 Deep은 평소 설정으로 돈다.)
 - 하루 예산이 켜져 있고 그 서비스를 오늘 다 썼거나, 한도로 쉬는 중이면 거부한다.
 - 결과는 O 상태 폴더 `graph/<프로젝트 키>/deep.json`에 저장하고 `view`가 영역 이름과 요약으로 쓴다. 프로젝트 폴더에는 쓰지 않는다.
 
@@ -107,3 +107,8 @@ interface GraphLink {
 - **색:** 설정 `colorBy`(`language` 기본, `area`). 언어별은 파일 확장자로, 영역별은 최상위 폴더마다 색을 준다. 영역 노드는 두 기준 모두 영역색을 쓴다. 지금 바뀐 파일만 빛남 색으로 칠하고, 영향 경로의 노드는 제 색을 유지한 채 후광과 흐름으로 표시한다. 밝은·어두운 테마의 색을 따로 둔다. 테마 색(`oklch()` 등)은 캔버스에 칠해 읽은 sRGB 값으로 WebGL에 넘긴다.
 - **기본 모델:** 모델 설정의 빈 값은 CLI 자체의 기본 모델이다(CLI 인자로는 `default`). Deep은 `--model`을 넘기지 않고 결과의 모델을 `default`로 남긴다. Codex Deep은 격리를 위해 사용자 설정을 읽지 않으므로 Codex CLI에 내장된 기본 모델을 쓴다.
 - **스타일:** 앱의 CSP(`style-src 'self'`)가 3D 라이브러리들이 실행 중에 넣는 `<style>`을 막으므로, 같은 규칙을 `app/src/styles/graph.css`로 번들한다. 라이브러리의 영어 마우스 안내는 끈다.
+
+## 개정 2 (2026-11-10): Dreaming 화면의 탭, 묶어서 그리기
+
+- Graph는 왼쪽 위의 독립 항목이 아니라 Dreaming 화면의 첫 탭이다. 설정의 "Wiki" 섹션은 없앤다([ADR-0041](0041-dreaming.md)).
+- 3D 표시는 배치를 Web Worker에서 끝낸 뒤 노드·링크·빛을 묶어 그린다. `3d-force-graph`는 캔버스·카메라·마우스 조작만 맡는다. 개정 1의 "펼쳐지는 등장"과 색 규칙은 그대로이고, 효과가 켜져 있으면 모든 노드가 옅은 빛을 두른다(ADR-0041).

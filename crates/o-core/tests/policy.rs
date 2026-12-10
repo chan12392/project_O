@@ -12,7 +12,6 @@ fn ctx() -> PolicyContext {
     PolicyContext {
         now: "2026-11-01T10:00:00Z".parse::<DateTime<Utc>>().unwrap(),
         active_by_provider: empty_counts(),
-        started_today: 0,
         cooldowns: Default::default(),
         over_budget: Default::default(),
         project_exists: Box::new(|_| true),
@@ -20,6 +19,7 @@ fn ctx() -> PolicyContext {
         o_home: "C:/Users/me/AppData/Local/project_O".into(),
         user_home: "C:/Users/me".into(),
         resolve: Box::new(|p: &str| p.to_string()),
+        agy_workers_allowed: false,
     }
 }
 
@@ -51,6 +51,27 @@ fn a_project_may_not_hold_o_state_or_the_home_folder() {
         assert!(has(&checked, "protected-project"), "{bad}");
     }
     assert!(check_plan(&with(plan(vec![code_card()]), "project", json!("C:/Users/me/projects/app")), &ctx()).plan.is_some());
+}
+
+/// The folders beside the state folder hold sign-ins, lead plans, card tasks and card copies.
+#[test]
+fn a_project_may_not_be_a_folder_o_keeps_beside_its_state() {
+    for bad in [
+        "C:/Users/me/AppData/Local/project_O-agents",
+        "C:\\Users\\me\\AppData\\Local\\project_O-agents\\codex\\home",
+        "C:/Users/me/AppData/Local/project_O-lead/th-1/plans",
+        "C:/Users/me/AppData/Local/project_O-term/run/card",
+        "C:/Users/me/AppData/Local/PROJECT_O-worktrees/run/1",
+        "C:/Users/me/AppData/Local/project_O-cache/cargo-target",
+        "C:/Users/me/AppData/Local/x/../project_O-agents/claude",
+    ] {
+        let checked = check_plan(&with(plan(vec![code_card()]), "project", json!(bad)), &ctx());
+        assert!(has(&checked, "protected-project"), "{bad}");
+    }
+    assert!(check_plan(&with(plan(vec![code_card()]), "project", json!("C:/Users/me/AppData/Local/project_O-agents-notes")), &ctx()).plan.is_some());
+    let mut linked = ctx();
+    linked.resolve = Box::new(|p: &str| if p == "C:/work/profiles" { "C:/Users/me/AppData/Local/project_O-agents".to_string() } else { p.to_string() });
+    assert!(has(&check_plan(&with(plan(vec![code_card()]), "project", json!("C:/work/profiles")), &linked), "protected-project"));
 }
 
 /// `.`, `..` and links that land on the home folder or O's state are the same
@@ -134,7 +155,7 @@ fn lead_and_all_are_reserved_card_ids() {
     }
 }
 
-/// `o _run` checks the saved plan.json again: a hand-written one with a reserved id runs nothing.
+/// A captured input still passes the full policy check at execution.
 #[test]
 fn the_runner_refuses_a_saved_plan_with_a_reserved_card_id() {
     let root = std::env::temp_dir().join(format!("o-policy-reserved-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
@@ -144,7 +165,8 @@ fn the_runner_refuses_a_saved_plan_with_a_reserved_card_id() {
     // Claude: a Codex card would make the runner ask Codex for a usage reading first.
     let saved = json!({ "title": "t", "project": project.to_string_lossy(), "cards": [{ "id": "lead", "provider": "claude", "task": "x" }] });
     std::fs::write(home.join("runs").join("r1").join("plan.json"), saved.to_string()).unwrap();
-    let error = o_core::run::runner::run_detached(&home, "r1").unwrap_err();
+    let approved = o_core::run::input::RunInput::new(&home, "r1", &serde_json::from_value(saved).unwrap(), o_core::run::mode::RunMode::default(), false, false);
+    let error = o_core::run::runner::run_detached(&approved).unwrap_err();
     assert!(error.contains("정책 위반") && error.contains("예약"), "{error}");
     std::fs::remove_dir_all(&root).ok();
 }
@@ -156,14 +178,14 @@ fn unknown_providers_are_refused() {
 }
 
 #[test]
-fn antigravity_cannot_be_dispatched_with_either_profile() {
-    use o_core::policy::check_plan_for;
-    use o_core::run::mode::Profile;
-    for profile in [Profile::Own, Profile::ProjectO] {
-        let checked = check_plan_for(&plan(vec![code_card(), design_card()]), &ctx(), profile);
-        assert!(checked.plan.is_none());
-        assert!(checked.violations.iter().any(|v| v.rule == "provider-terms" && v.card_id.as_deref() == Some("design")));
-    }
+fn antigravity_requires_the_worker_setting() {
+    use o_core::policy::check_plan_in;
+    let checked = check_plan_in(&plan(vec![code_card(), design_card()]), &ctx());
+    assert!(checked.plan.is_none());
+    assert!(checked.violations.iter().any(|v| v.rule == "provider-terms" && v.card_id.as_deref() == Some("design") && v.message.contains("o agy --workers on --ack")));
+    let mut enabled = ctx();
+    enabled.agy_workers_allowed = true;
+    assert!(check_plan_in(&plan(vec![code_card(), design_card()]), &enabled).plan.is_some());
 }
 
 #[test]
@@ -203,7 +225,7 @@ fn a_provider_over_its_daily_budget_takes_no_cards_others_still_do() {
 }
 
 #[test]
-fn caps_plan_size_active_slots_and_the_daily_ceiling() {
+fn caps_plan_size_and_active_slots() {
     let many: Vec<Value> = (0..=LIMITS.max_cards_per_plan).map(|i| with(code_card(), "id", json!(format!("c{i}")))).collect();
     assert!(has(&check_plan(&plan(many), &ctx()), "plan-size"));
 
@@ -212,9 +234,31 @@ fn caps_plan_size_active_slots_and_the_daily_ceiling() {
     assert!(has(&check_plan(&plan(vec![code_card()]), &full), "active-cap"));
     assert!(check_plan(&plan(vec![design_card()]), &full).violations.is_empty());
 
-    let mut late = ctx();
-    late.started_today = LIMITS.max_cards_per_day;
-    assert!(has(&check_plan(&plan(vec![code_card()]), &late), "daily-cap"));
+    // The total ceiling still applies when this plan's provider has a free slot.
+    full.active_by_provider.insert(ProviderId::Claude, LIMITS.max_active_total - LIMITS.max_active_per_provider(ProviderId::Codex));
+    assert!(has(&check_plan(&plan(vec![design_card()]), &full), "active-cap"));
+}
+
+#[test]
+fn completed_cards_today_do_not_prevent_a_new_plan() {
+    use o_core::run::store::{policy_context, record_start, started_on};
+    let home = std::env::temp_dir().join(format!("o-policy-history-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
+    let now = Utc::now();
+    for i in 0..75 {
+        record_start(&home, "finished", &format!("c{i}"), ProviderId::Codex, now).unwrap();
+    }
+    assert_eq!(started_on(&home, now).unwrap(), 75);
+    // A real folder, not PROJECT: the context's mirror probe runs git at the nearest existing
+    // folder, and on Linux `C:/work/demo` is relative, so it climbs to the test's working
+    // directory, which is a test_2 mirror on CI.
+    let project = std::env::temp_dir().join(format!("o-policy-project-{}-{}", std::process::id(), now.timestamp_nanos_opt().unwrap()));
+    std::fs::create_dir_all(&project).unwrap();
+    let context = policy_context(&home, now).unwrap();
+    let new_plan = json!({ "title": "랜딩 개편", "project": project.to_string_lossy(), "cards": [code_card()] });
+    let checked = check_plan(&new_plan, &context);
+    assert!(checked.plan.is_some(), "{:?}", checked.violations);
+    std::fs::remove_dir_all(home).unwrap();
+    std::fs::remove_dir_all(project).unwrap();
 }
 
 #[test]
@@ -258,10 +302,6 @@ fn shape_errors_are_reported_not_thrown() {
 fn messages_keep_the_ts_wording() {
     let checked = check_plan(&json!([]), &ctx());
     assert_eq!(checked.violations[0].message, "계획은 JSON 객체여야 합니다");
-    let mut late = ctx();
-    late.started_today = LIMITS.max_cards_per_day;
-    let checked = check_plan(&plan(vec![code_card()]), &late);
-    assert_eq!(checked.violations[0].message, "오늘 실행한 카드 60개 — 하루 최대 60개를 넘습니다");
 }
 
 #[test]
@@ -281,20 +321,23 @@ fn devin_card() -> Value {
 }
 
 #[test]
-fn devin_cards_are_refused_on_the_project_o_profile_and_run_on_the_persons_own() {
-    use o_core::policy::check_plan_for;
-    use o_core::run::mode::Profile;
-    let refused = check_plan_for(&plan(vec![code_card(), devin_card()]), &ctx(), Profile::ProjectO);
-    assert!(refused.plan.is_none());
-    let v: Vec<_> = refused.violations.iter().filter(|v| v.rule == "profile-unsupported").collect();
-    assert_eq!(v.len(), 1);
-    assert_eq!(v[0].card_id.as_deref(), Some("fix"));
-    assert_eq!(v[0].message, "Devin은 project_O 프로필을 지원하지 않습니다 — 내 설정으로 실행하려면 프로필 사용을 끄세요");
-    // Listed beside the plan's other problems, not only once the rest passes.
-    let both = check_plan_for(&plan(vec![with(devin_card(), "effort", json!("ultra"))]), &ctx(), Profile::ProjectO);
-    assert!(has(&both, "plan-shape") && has(&both, "profile-unsupported"));
-    assert!(check_plan_for(&plan(vec![code_card(), devin_card()]), &ctx(), Profile::Own).plan.is_some());
-    assert!(check_plan_for(&plan(vec![code_card(), with(design_card(), "provider", json!("claude"))]), &ctx(), Profile::ProjectO).plan.is_some());
+fn terminal_model_and_effort_are_notices() {
+    use o_core::policy::check_plan_in;
+    let mut context = ctx();
+    context.agy_workers_allowed = true;
+    let checked = check_plan_in(&plan(vec![design_card()]), &context);
+    assert!(checked.plan.is_some(), "{:?}", checked.violations);
+    assert_eq!(checked.notices, ["터미널 카드는 model·effort를 적용하지 않습니다(CLI의 현재 설정으로 실행)"]);
+}
+
+#[test]
+fn devin_cards_pass_without_a_profile_notice() {
+    // ADR-0052: every card runs with the person's own setup, Devin's included, so no notice.
+    use o_core::policy::check_plan_in;
+    let checked = check_plan_in(&plan(vec![code_card(), devin_card()]), &ctx());
+    assert!(checked.plan.is_some());
+    assert!(checked.notices.is_empty(), "{:?}", checked.notices);
+    assert!(has(&check_plan_in(&plan(vec![with(devin_card(), "effort", json!("ultra"))]), &ctx()), "plan-shape"));
     assert!(check_plan(&plan(vec![devin_card()]), &ctx()).plan.is_some());
 }
 
@@ -305,4 +348,12 @@ fn devin_has_its_own_concurrency_cap() {
     full.active_by_provider.insert(ProviderId::Devin, 2);
     assert!(has(&check_plan(&plan(vec![devin_card()]), &full), "active-cap"));
     assert!(check_plan(&plan(vec![code_card()]), &full).plan.is_some());
+}
+
+// ADR-0041: "wiki" receives notes and is nobody; a card cannot take the name or speak as it.
+#[test]
+fn wiki_is_a_recipient_only() {
+    let known = vec!["code".to_string()];
+    assert!(check_message("배운 것", &Parties { from: "code", to: "wiki", known: &known }).is_empty());
+    assert!(check_message("hi", &Parties { from: "wiki", to: "code", known: &known }).iter().any(|v| v.rule == "msg-party"));
 }
