@@ -1,5 +1,5 @@
 //! `o tokens` (ADR-0005): the token report that compares the default harness
-//! with clean agents plus the shared session context.
+//! with the shared session context (runs marked `clean` are pre-ADR-0052 project_O profile runs).
 
 use std::path::Path;
 
@@ -13,12 +13,15 @@ pub const TOKENS: Command = Command {
     name: "tokens",
     usage: "  o tokens [--project <폴더>] [--since 날짜] [--compare] [--json]
                              카드별 토큰(새 입력·캐시·출력)과 모드별 평균
-                             --compare: 기본 하네스 vs 깨끗한 에이전트+세션 공유",
+                             --compare: 기본 하네스 vs 깨끗한 에이전트+세션 공유
+  o tokens reconcile --run 실행ID|--project 폴더 [--apply] [--json]
+                             과거 사용량 보정 미리보기; --apply는 사용자가 직접 실행",
     run: tokens_main,
 };
 
 /// `o tokens [--project P] [--since DATE] [--json] [--compare]`.
 fn tokens_main(home: &Path, args: &[String]) -> i32 {
+    if args.first().is_some_and(|arg| arg == "reconcile") { return reconcile(home, &args[1..]); }
     let (mut project, mut since, mut as_json, mut compare) = (None, None, false, false);
     let mut items = args.iter();
     while let Some(arg) = items.next() {
@@ -48,6 +51,25 @@ fn tokens_main(home: &Path, args: &[String]) -> i32 {
         print_report(&report);
     }
     0
+}
+
+fn reconcile(home: &Path, args: &[String]) -> i32 {
+    let (mut run, mut project, mut apply) = (None, None, false);
+    let mut items = args.iter();
+    while let Some(arg) = items.next() {
+        match arg.as_str() {
+            "--run" => { run = items.next().map(String::as_str); if run.is_none() { return fail("실행 ID가 필요합니다"); } }
+            "--project" => { project = items.next().map(String::as_str); if project.is_none() { return fail("프로젝트 경로가 필요합니다"); } }
+            "--apply" => apply = true,
+            "--json" => {}
+            _ => return fail("o tokens reconcile --run <ID>|--project <폴더> [--apply] [--json]"),
+        }
+    }
+    if apply && super::inside_agent() { return fail("과거 기록 적용은 사용자가 직접 실행해야 합니다"); }
+    match o_core::usage::reconcile::run(home, run, project, apply) {
+        Ok(changes) => { println!("{}", json!({"applied":apply,"changes":changes})); 0 }
+        Err(error) => fail(&error),
+    }
 }
 
 /// A date is the start of that day (UTC, as run times are stored); a time is taken as given.
@@ -94,8 +116,8 @@ fn print_report(report: &Report) {
         let mode = match (run.clean, run.context) {
             (false, false) => "기본",
             (false, true) => "기본+공유",
-            (true, false) => "깨끗",
-            (true, true) => "깨끗+공유",
+            (true, false) => "옛 프로필",
+            (true, true) => "옛 프로필+공유",
         };
         let partial = if run.incomplete_cards.is_empty() { "" } else { " (일부 누락 또는 불명 포함)" };
         println!("  {}  {} {}  합계 {}{partial}", run.run_id, left(mode, 10), run.title, n(run.tokens.total));
@@ -168,7 +190,7 @@ fn print_compare(report: &Report) {
         row(&format!("{provider} 카드당 합계"), &per);
     }
     if a.is_none() || b.is_none() {
-        println!("\n한쪽 기록이 없습니다. 같은 계획을 o dispatch --no-context 와 o dispatch --clean 으로 한 번씩 실행하세요 (docs/token-benchmark.md).");
+        println!("\n한쪽 기록이 없습니다. 비교할 project_O 프로필 실행은 ADR-0052 이전 기록에만 있습니다(--clean 삭제). 같은 계획을 o dispatch 와 o dispatch --no-context 로 한 번씩 실행해 비교할 수 있습니다.");
     }
     let others: Vec<String> = report.groups.iter().filter(|g| g.key != "normal" && g.key != "clean+context").map(|g| format!("{} 카드 {}", g.label, g.cards)).collect();
     if !others.is_empty() {

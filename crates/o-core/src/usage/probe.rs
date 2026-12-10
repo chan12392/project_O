@@ -14,7 +14,8 @@ use crate::run::store::to_pretty;
 use crate::sys::js::now_iso;
 use crate::usage::{Unavailable, UsageReading};
 
-/// Every probe at once; windows and failures keep the provider order (codex, agy).
+/// Every probe at once, with each CLI's own setup (ADR-0052); windows and failures keep the
+/// provider order (codex, agy).
 pub fn read_usage() -> UsageReading {
     let mut reading = UsageReading { at: now_iso(), windows: Vec::new(), unavailable: Vec::new() };
     let outcomes: Vec<_> = thread::scope(|s| {

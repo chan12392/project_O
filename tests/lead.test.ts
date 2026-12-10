@@ -2,6 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
+test("displayed plan keeps the exact approval payload, including fields outside the card summary", () => {
+  const plan: Extract<LeadEvent, { t: "lead.plan" }>["plan"] = { title: "검토한 계획", project: "C:/work/fixture", cards: [{ id: "a", provider: "claude", task: "승인할 작업", model: "sonnet", effort: "medium", resources: [{ kind: "external", key: "fixture", mode: "read" }] }] };
+  const event: LeadEvent = { t: "lead.plan", at: "2026-11-12T00:00:00Z", planId: "plan-1", plan, ok: true, violations: [], notices: [] };
+  const [item] = leadItems([event]);
+  assert.equal(item?.kind, "plan");
+  if (item?.kind === "plan") assert.deepEqual(item.approvedPlan, plan);
+});
+
 import {
   ATTACH,
   EMPTY_DRAFT,
@@ -17,6 +25,7 @@ import {
   editDraft,
   effortFor,
   fileSize,
+  latestProposal,
   leadItems,
   leadPlans,
   leadProgressSummary,
@@ -29,6 +38,7 @@ import {
   modelLabel,
   planIsStale,
   restoreDraft,
+  settleDraft,
   takeDraft,
   taskIsLong,
   threadState,
@@ -108,6 +118,52 @@ test("a thread folds into messages, replies, plan cards with their run, and erro
   // A plan without a title or cards still draws.
   const bare = leadItems([{ t: "lead.plan", at: "1", planId: "p", plan: {}, ok: false, violations: [{ rule: "plan-shape", message: "x" }] } as LeadEvent]);
   assert.ok(bare[0].kind === "plan" && bare[0].title === "제목 없는 계획" && bare[0].cards.length === 0);
+});
+
+test("the overall lead's proposal waits for 요청 전달, and a review marks the plan it judged (ADR-0036)", () => {
+  const proposed: LeadEvent[] = [
+    { t: "lead.user", at: "1", text: "둘 다 고쳐", provider: "claude" },
+    { t: "lead.forward-plan", at: "2", proposalId: "ov-f1", items: [{ project: "alpha", text: "a" }, { project: "beta", text: "b" }], provider: "claude" },
+  ];
+  const waiting = latestProposal(leadItems(proposed));
+  assert.equal(waiting.proposal?.items.length, 2);
+  assert.equal(waiting.sendable, true);
+  // Something the person wrote after it makes it stale; O refuses it the same way.
+  const later: LeadEvent[] = [...proposed, { t: "lead.user", at: "3", text: "잠깐", provider: "claude" }];
+  assert.equal(latestProposal(leadItems(later)).sendable, false);
+  const forwarded: LeadEvent[] = [...proposed, { t: "lead.forward", at: "3", project: "alpha", text: "a", proposal: "ov-f1" }];
+  const sent = leadItems(forwarded);
+  assert.ok(latestProposal(sent).proposal?.sent);
+  assert.equal(latestProposal(sent).sendable, false);
+  assert.ok(sent.some((item) => item.kind === "forward" && item.project === "alpha"));
+  assert.equal(latestProposal(leadItems([])).proposal, undefined);
+  // A request whose forward did not start keeps the proposal sendable for it alone, until it is sent again (#96).
+  const both: LeadEvent[] = [...forwarded, { t: "lead.forward", at: "4", project: "beta", text: "b", proposal: "ov-f1" }];
+  const failedStart: LeadEvent = { t: "lead.forward-start", at: "5", index: 1, error: "o CLI 없음" };
+  const startedAgain: LeadEvent = { t: "lead.forward-start", at: "6", index: 1 };
+  const partly = leadItems([...both, failedStart]);
+  assert.deepEqual(latestProposal(partly).proposal?.failed, ["beta"]);
+  assert.equal(latestProposal(partly).sendable, true);
+  assert.ok(partly.some((item) => item.kind === "forward" && item.project === "beta" && item.failed === "o CLI 없음"));
+  assert.ok(partly.some((item) => item.kind === "forward" && item.project === "alpha" && item.failed === undefined));
+  const retried = leadItems([...both, failedStart, startedAgain]);
+  assert.deepEqual(latestProposal(retried).proposal?.failed, []);
+  assert.equal(latestProposal(retried).sendable, false);
+  // A forward this build cannot draw still has its number.
+  const skipped = leadItems([...proposed, { t: "lead.forward", at: "3" } as unknown as LeadEvent, ...both.slice(2), { ...failedStart, index: 2 }]);
+  assert.deepEqual(latestProposal(skipped).proposal?.failed, ["beta"]);
+
+  const review: LeadEvent[] = [
+    { t: "lead.user", at: "1", text: "a", provider: "claude", origin: "overall" },
+    { t: "lead.plan", at: "2", planId: "al-p1", plan: { title: "A", cards: [] }, ok: true, violations: [] },
+    { t: "lead.review", at: "3", planId: "al-p1", project: "alpha", verdict: "revise", notes: "테스트를 더하세요" },
+    // A verdict this build does not know is left out.
+    { t: "lead.review", at: "4", planId: "al-p1", project: "alpha", verdict: "maybe" } as unknown as LeadEvent,
+  ];
+  const reviewed = leadItems(review);
+  assert.ok(reviewed[0].kind === "user" && reviewed[0].origin === "overall");
+  assert.ok(reviewed[1].kind === "plan" && reviewed[1].review?.verdict === "revise" && reviewed[1].review.notes === "테스트를 더하세요");
+  assert.deepEqual(reviewed.map((item) => item.kind), ["user", "plan", "review"]);
 });
 
 test("a card message stays distinct from a user instruction", () => {
@@ -326,6 +382,31 @@ test("each project keeps its own composer draft; a late upload lands only where 
   assert.deepEqual(draftOf(drafts, b).files, []);
 });
 
+test("an upload's answer follows its chip when the draft moved to the project's first conversation (#88)", () => {
+  const a = draftKey("C:/work/a");
+  const first = draftKey("C:/work/a", "t1");
+  const chip = { key: "f1", name: "a.png", size: 3, image: true };
+  const saved = { name: "01-a.png", path: "C:/lead/t1/01-a.png", size: 3, image: true };
+  const started: Drafts = editDraft({}, a, () => ({ text: "첨부와 함께", files: [chip] }));
+  const gen = draftOf(started, a).gen;
+  // The first conversation was named while the upload ran: the draft, chip included, is under its key now.
+  const moved = restoreDraft(takeDraft(started, a).drafts, first, draftOf(started, a));
+  const done = uploadDone(moved, a, gen, "f1", { saved });
+  assert.deepEqual(draftOf(done, first).files[0].saved, saved);
+  assert.deepEqual(draftOf(done, a).files, []);
+  assert.equal(draftOf(uploadDone(moved, a, gen, "f1", { error: "너무 큽니다" }), first).files[0].error, "너무 큽니다");
+  // A chip the person took out, or a draft already sent, stays as it is.
+  const removed = editDraft(moved, first, () => ({ files: [] }));
+  assert.equal(uploadDone(removed, a, gen, "f1", { saved }), removed);
+  const sent = takeDraft(moved, first).drafts;
+  assert.equal(uploadDone(sent, a, gen, "f1", { saved }), sent);
+  // Never another project's conversation, a folder that only starts the same, or a tab-to-tab answer.
+  const others: Drafts = { ...takeDraft(started, a).drafts, [draftKey("C:/work/ab", "t1")]: { text: "", files: [chip], gen: 0 }, [draftKey("C:/work/b", "t1")]: { text: "", files: [chip], gen: 0 } };
+  assert.equal(uploadDone(others, a, gen, "f1", { saved }), others);
+  const tabs: Drafts = { [first]: { text: "", files: [], gen: 1 }, [draftKey("C:/work/a", "t2")]: { text: "", files: [chip], gen: 0 } };
+  assert.equal(uploadDone(tabs, first, 0, "f1", { saved }), tabs);
+});
+
 test("a send that fails gives back the message and its attachments, not over a new draft", () => {
   const key = draftKey("C:/work/a");
   const files = [{ key: "f1", name: "a.png", size: 3, image: true, saved: { name: "01-a.png", path: "C:/l/01-a.png", size: 3, image: true } }];
@@ -444,4 +525,49 @@ test("the composer draft is kept per project and tab, not per project alone (ADR
   const { drafts: left, draft } = takeDraft(drafts, a1);
   assert.equal(draft.text, "첫째 탭에게");
   assert.equal(draftOf(left, a2).text, "둘째 탭에게", "taking one tab's draft leaves the other's");
+});
+
+test("a draft moves only to its own project's first conversation, never across projects or over another draft (#86)", () => {
+  const chip = { key: "f1", name: "a.png", size: 3, image: true };
+  const a = draftKey("C:/work/a");
+  const bTab = draftKey("C:/work/b", "tb");
+  // A has no conversation yet and a draft; B's conversation was opened before.
+  const typed: Drafts = editDraft({}, a, () => ({ text: "A에만 쓸 글", files: [chip] }));
+  // Sidebar switch A → B: nothing of A shows in B, and A's draft is there on the way back.
+  const toB = settleDraft(typed, { project: "C:\\work\\A", thread: undefined }, { project: "C:\\work\\B", thread: "tb" });
+  assert.equal(toB, typed);
+  assert.deepEqual(draftOf(toB, bTab), EMPTY_DRAFT);
+  assert.equal(settleDraft(toB, { project: "C:\\work\\B", thread: "tb" }, { project: "C:\\work\\A", thread: undefined }), typed);
+  assert.deepEqual(draftOf(toB, a), { text: "A에만 쓸 글", files: [chip], gen: 0 });
+  // B has a draft of its own: both stay whole.
+  const both = editDraft(typed, bTab, () => ({ text: "B에 쓰던 글" }));
+  assert.equal(settleDraft(both, { project: "C:/work/a", thread: undefined }, { project: "C:/work/b", thread: "tb" }), both);
+  // A folder that only starts the same, or no project at all, is another place.
+  assert.equal(settleDraft(typed, { project: "C:/work/a", thread: undefined }, { project: "C:/work/ab", thread: "t1" }), typed);
+  assert.equal(settleDraft(typed, { project: undefined, thread: undefined }, { project: "C:/work/a", thread: "t1" }), typed);
+  assert.equal(settleDraft(typed, { project: "C:/work/a", thread: undefined }, { project: undefined, thread: "t1" }), typed);
+
+  // The same project's first conversation is named (the folder in another spelling): the draft moves there.
+  const first = draftKey("C:/work/a", "t1");
+  const moved = settleDraft(typed, { project: "C:/work/a", thread: undefined }, { project: "C:\\work\\A\\", thread: "t1" });
+  assert.deepEqual(draftOf(moved, first), { text: "A에만 쓸 글", files: [chip], gen: 0 });
+  assert.deepEqual(draftOf(moved, a), { text: "", files: [], gen: 1 });
+  // That conversation already has a draft: it is kept as it is, and the project's own is not thrown away.
+  const taken = editDraft(typed, first, () => ({ text: "탭에 쓰던 글" }));
+  assert.equal(settleDraft(taken, { project: "C:/work/a", thread: undefined }, { project: "C:/work/a", thread: "t1" }), taken);
+  const withFile = editDraft(typed, first, () => ({ files: [{ ...chip, key: "f2" }] }));
+  assert.equal(settleDraft(withFile, { project: "C:/work/a", thread: undefined }, { project: "C:/work/a", thread: "t1" }), withFile);
+  // Between open tabs, and from a tab back to none, drafts stay where they were typed.
+  const tabs = editDraft({}, first, () => ({ text: "첫째 탭에게" }));
+  assert.equal(settleDraft(tabs, { project: "C:/work/a", thread: "t1" }, { project: "C:/work/a", thread: "t2" }), tabs);
+  assert.equal(settleDraft(tabs, { project: "C:/work/a", thread: "t1" }, { project: "C:/work/a", thread: undefined }), tabs);
+  // Project and conversation are compared apart: a "#" in a folder name is not taken for a conversation.
+  const sharp = editDraft({}, draftKey("C:/work/c#"), () => ({ text: "C# 프로젝트" }));
+  assert.equal(draftOf(settleDraft(sharp, { project: "C:/work/c#", thread: undefined }, { project: "C:/work/c#", thread: "t1" }), draftKey("C:/work/c#", "t1")).text, "C# 프로젝트");
+  assert.equal(settleDraft(sharp, { project: "C:/work/c#", thread: undefined }, { project: "C:/work/b", thread: "tb" }), sharp);
+
+  // The composer moves drafts through this rule alone, not by reading "#" out of draft keys.
+  const composer = readFileSync(new URL("../app/src/features/chat/Composer.tsx", import.meta.url), "utf8");
+  assert.match(composer, /setDrafts\(\(d\) => settleDraft\(d, from, place\)\)/);
+  assert.doesNotMatch(composer, /includes\("#"\)/);
 });

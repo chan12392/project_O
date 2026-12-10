@@ -18,12 +18,18 @@ foreach ($shortcut in $shortcuts) { Assert-That (-not (Test-Path -LiteralPath $s
 
 $id = [Guid]::NewGuid().ToString('N')
 $fixture = Join-Path $env:LOCALAPPDATA "project_O-uninstall-tests\$id"
-$installDir = Join-Path $env:TEMP "project_O-installer-$id\Installed app"
+# Long path: TEMP can be an 8.3 short path (GitHub runners: C:\Users\RUNNER~1\...). The shortcuts
+# record the long target, and the uninstaller removes only shortcuts whose target matches the
+# install folder as given to /D=, so a short /D= left them behind.
+$tempRoot = [IO.Path]::GetFullPath($env:TEMP)
+$installDir = Join-Path $tempRoot "project_O-installer-$id\Installed app"
 Assert-That ([IO.Path]::GetFullPath($fixture).StartsWith([IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'project_O-uninstall-tests')) + '\')) 'Fixture containment'
-Assert-That ([IO.Path]::GetFullPath($installDir).StartsWith([IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\project_O-installer-')) 'Install containment'
-$data = @('project_O', 'project_O-agents', 'project_O-lead', 'local.project-o.desktop') | ForEach-Object { Join-Path $fixture "Local\$_" }
+Assert-That ([IO.Path]::GetFullPath($installDir).StartsWith($tempRoot.TrimEnd('\') + '\project_O-installer-')) 'Install containment'
+# Same folders as LOCAL_NAMES in app/src-tauri/src/uninstall.rs.
+$localNames = @('project_O', 'project_O-agents', 'project_O-lead', 'project_O-term', 'local.project-o.desktop')
+$data = $localNames | ForEach-Object { Join-Path $fixture "Local\$_" }
 $data += Join-Path $fixture 'Roaming\local.project-o.desktop'
-$realData = @('project_O', 'project_O-agents', 'project_O-lead', 'local.project-o.desktop') | ForEach-Object { Join-Path $env:LOCALAPPDATA $_ }
+$realData = $localNames | ForEach-Object { Join-Path $env:LOCALAPPDATA $_ }
 $realData += Join-Path $env:APPDATA 'local.project-o.desktop'
 $existingRealData = @($realData | Where-Object { Test-Path -LiteralPath $_ })
 foreach ($path in $data) {
@@ -44,17 +50,17 @@ if ($remembered) { $remembered.Close() }
 function Install-Fixture {
     $process = Start-Process -FilePath $setupPath -ArgumentList "/S /D=$installDir" -WindowStyle Hidden -Wait -PassThru
     Assert-That ($process.ExitCode -eq 0) "Install exit: $($process.ExitCode)"
-    foreach ($name in @('project_O.exe', 'o.exe', 'o-uninstall-data.exe', 'uninstall.exe')) {
+    foreach ($name in @('project_O.exe', 'o.exe', 'o-uninstall-data.exe', 'uninstall.exe', 'grafly.cmd', 'grafly/node.exe', 'grafly/dist/entry.js', 'grafly/NODE-LICENSE.txt', 'grafly/NPM-LICENSES.txt')) {
         Assert-That (Test-Path -LiteralPath (Join-Path $installDir $name)) "Missing installed file: $name"
     }
-    foreach ($shortcut in $shortcuts) { Assert-That (Test-Path -LiteralPath $shortcut) 'Missing shortcut' }
+    foreach ($shortcut in $shortcuts) { Assert-That (Test-Path -LiteralPath $shortcut) "Missing shortcut: $shortcut" }
     $entry = Get-ItemProperty -LiteralPath $uninstallKey
     Assert-That ($entry.UninstallString.Trim('"') -eq (Join-Path $installDir 'uninstall.exe')) 'Uninstaller registry path'
 }
 function Assert-Uninstalled {
     Assert-That (-not (Test-Path -LiteralPath $installDir)) 'App folder remains'
     Assert-That (-not (Test-Path -LiteralPath $uninstallKey)) 'Uninstall registry key remains'
-    foreach ($shortcut in $shortcuts) { Assert-That (-not (Test-Path -LiteralPath $shortcut)) 'Shortcut remains' }
+    foreach ($shortcut in $shortcuts) { Assert-That (-not (Test-Path -LiteralPath $shortcut)) "Shortcut remains: $shortcut" }
     foreach ($path in $existingRealData) { Assert-That (Test-Path -LiteralPath $path) 'Real app data was removed' }
 }
 
@@ -78,13 +84,18 @@ try { Start-Sleep -Seconds 120 } finally { $handle.Dispose() }
     $ready = Join-Path $fixture 'lock-ready.txt'
     $lockedBinary = Join-Path $installDir 'o.exe'
     $holder = Start-Process -FilePath (Get-Command pwsh).Source -ArgumentList "-NoProfile -File `"$holdScript`" `"$lockedBinary`" `"$ready`"" -WindowStyle Hidden -PassThru
+    $graflyReady = Join-Path $fixture 'grafly-lock-ready.txt'
+    $graflyBinary = Join-Path $installDir 'grafly/node.exe'
+    $graflyHolder = Start-Process -FilePath (Get-Command pwsh).Source -ArgumentList "-NoProfile -File `"$holdScript`" `"$graflyBinary`" `"$graflyReady`"" -WindowStyle Hidden -PassThru
     $deadline = (Get-Date).AddSeconds(15)
-    while (-not (Test-Path -LiteralPath $ready) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+    while ((-not (Test-Path -LiteralPath $ready) -or -not (Test-Path -LiteralPath $graflyReady)) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
     Assert-That (Test-Path -LiteralPath $ready) 'Lock test did not start'
+    Assert-That (Test-Path -LiteralPath $graflyReady) 'Grafly lock test did not start'
     # Exact Settings command plus PassThru, to assert the exit code.
     $keep = Start-Process -FilePath ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\project_O').UninstallString.Trim('"')) -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
     Assert-That ($keep.ExitCode -eq 0) "Keep-data exit: $($keep.ExitCode)"
     Assert-That ($holder.WaitForExit(5000)) 'The process locking bundled o.exe is still running'
+    Assert-That ($graflyHolder.WaitForExit(5000)) 'The process locking bundled Grafly is still running'
     Assert-Uninstalled
     foreach ($path in $data) { Assert-That (Test-Path -LiteralPath (Join-Path $path 'attachments\fake.txt')) 'Keep-data removed a fixture' }
     Write-Output 'PASS keep data: app folder, shortcuts and uninstall key removed; data retained'
@@ -95,7 +106,7 @@ try { Start-Sleep -Seconds 120 } finally { $handle.Dispose() }
     Assert-Uninstalled
     foreach ($path in $data) { Assert-That (-not (Test-Path -LiteralPath $path)) 'Purge left a fixture folder' }
     foreach ($path in $preserved) { Assert-That ([IO.File]::ReadAllText((Join-Path $path 'keep.txt')) -eq 'keep') 'Purge touched an unrelated folder or followed a junction' }
-    Write-Output 'PASS purge: only four fixed fixture folders removed; normal CLI/project/repo sentinels and junction target preserved'
+    Write-Output 'PASS purge: only the fixed fixture data folders removed; normal CLI/project/repo sentinels and junction target preserved'
 
     Install-Fixture
     $beforePlans = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'project_O-purge-plan-*' | Select-Object -ExpandProperty FullName)
@@ -106,7 +117,7 @@ try { Start-Sleep -Seconds 120 } finally { $handle.Dispose() }
     Assert-That ($plans.Count -eq 1) 'Expected exactly one dry-run plan'
     $plan = Get-Content -LiteralPath (Join-Path $plans[0].FullName 'plan.json') -Raw | ConvertFrom-Json
     Assert-That ($plan.dryRun -eq $true) 'Dry-run marker'
-    Assert-That ((Compare-Object @($plan.folders | Sort-Object) @($realData | Sort-Object)).Count -eq 0) 'Dry-run paths differ from the four known folders'
+    Assert-That ((Compare-Object @($plan.folders | Sort-Object) @($realData | Sort-Object)).Count -eq 0) 'Dry-run paths differ from the known data folders'
     $evidence = [ordered]@{ setup = $setupPath; install = $installDir; fixture = $fixture; keepExit = $keep.ExitCode; purgeExit = $purge.ExitCode; dryRunExit = $dry.ExitCode; dataPlan = $plan; checks = @('installed files', 'quoted registry path', 'keep data', 'purge fake data', 'shortcut cleanup', 'uninstall registry cleanup', 'locked sidecar released', 'linked root refused', 'junction target retained', 'normal CLI and repositories retained', 'real data untouched') }
     $report = Join-Path $fixture 'evidence.json'
     $evidence | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $report -Encoding utf8

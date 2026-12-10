@@ -6,6 +6,7 @@
  * `providers.ts`; screens only ever see these shapes.
  */
 import type { ProviderId } from "./plan.ts";
+import type { UsageSettlement } from "./usageAccounting.ts";
 
 export type CardStatus = "done" | "failed" | "stopped";
 
@@ -20,7 +21,11 @@ export interface CardInfo {
 }
 
 export type OEvent =
+  | ({ t: "card.usage.settled"; at: string; cardId: string } & UsageSettlement)
+  | { t: "card.fallback"; at: string; cardId: string; from: ProviderId; fromModel?: string | null; target: { provider: ProviderId; model: string }; reason: string }
   | { t: "run.start"; at: string; runId: string; title: string; project: string; cards: CardInfo[] }
+  /** The named Git branch captured for this run; absent from older/non-Git runs. */
+  | { t: "run.branch"; at: string; branch: string }
   | { t: "run.followup"; at: string; sourceRunId: string; cardId: string }
   | { t: "card.queued"; at: string; cardId: string; reason: string }
   | { t: "card.start"; at: string; cardId: string; pid: number | undefined }
@@ -28,6 +33,8 @@ export type OEvent =
   | { t: "card.message"; at: string; cardId: string; text: string }
   | { t: "card.input"; at: string; cardId: string; text: string }
   | { t: "card.tool"; at: string; cardId: string; name: string; summary: string }
+  /** A tool call that failed or was refused (ADR-0041): the call as "card.tool" names it, and why. */
+  | { t: "card.tool.error"; at: string; cardId: string; name: string; summary: string; error: string }
   | { t: "card.limit"; at: string; cardId: string; until: string }
   | { t: "card.end"; at: string; cardId: string; status: CardStatus; result?: string; exitCode: number | null }
   /** A team message between agents of one run (`o msg send`), "lead" for the supervisor, "all" for everyone. */
@@ -55,7 +62,7 @@ export type OEvent =
    */
   | { t: "run.blocked"; at: string; runId: string; violations: Violation[] }
   /** The profile the run's cards used (project_O 프로필 사용, ADR-0013) and whether the shared context was on. */
-  | { t: "run.mode"; at: string; runId: string; profile: "project-o" | "own"; context: boolean; yolo?: boolean };
+  | { t: "run.mode"; at: string; runId: string; profile: "project-o" | "own"; context: boolean; yolo?: boolean; scheduled?: boolean };
 
 /** One policy refusal, as crates/o-core/src/policy.rs `Violation` serializes it. */
 export interface Violation {

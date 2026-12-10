@@ -113,7 +113,7 @@ fn dispatch_creates_isolated_copy_before_starting_the_fake_cli() {
     let path = std::env::join_paths(std::iter::once(fake_bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
     let plan = serde_json::json!({"title":"test", "project":project, "cards":[{"id":"a", "provider":"claude", "task":"edit"}]}).to_string();
     let dispatch = || {
-        let mut process = Command::new(cli).args(["dispatch", "--profile", "own", "-"]).env("LOCALAPPDATA", &base).env("PATH", &path)
+        let mut process = Command::new(cli).args(["dispatch", "-"]).env("LOCALAPPDATA", &base).env("PATH", &path)
             .env_remove("O_AGENT_ROLE").env_remove("O_CARD_ID").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         process.stdin.take().unwrap().write_all(plan.as_bytes()).unwrap();
         process.wait_with_output().unwrap()

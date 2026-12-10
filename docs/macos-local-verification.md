@@ -68,6 +68,8 @@ cargo test --offline --manifest-path "$O_PROBE_DIR/Cargo.toml" --test macos_reso
 
 ## 로그인 연결: 정적 확인과 별도 실기 검증
 
+> 2026-12-10 ADR-0052로 `o agents login`이 없어졌다. 아래 첫 번째 터미널 경로 검사(`o agents login codex`)는 새 빌드에서 쓸 수 없고, `o agents open-login` 검사만 유효하다([ADR-0052](decisions/0052-remove-project-o-profile.md)).
+
 정적 코드에서 앱의 `open_login`은 `agents::open_login`과 `sys::proc::spawn_console`을 거쳐 macOS Terminal을 요청한다. 환경은 일회성 로컬 소켓으로 전달하고 명령줄에 쓰지 않는다. Windows에서 인용과 환경 분리를 검사했지만 실제 macOS의 Terminal 자동화 권한과 창 동작은 아직 검증하지 않았다. `o agents login <provider>`는 호출한 터미널에 연결된 경로다. 실제 공식 CLI 로그인·구독·인증 변경은 이 절차에서 실행하지 않는다.
 
 이미 빌드된 검사 권한이 있는 macOS용 `o` 실행 파일이 있다면 아래처럼 임시 디렉터리에 복사하고 가짜 `codex`만 PATH에 두어 터미널 경로를 확인한다. 대화형 터미널에서만 실행하고 `FAKE-TTY-OK`와 종료 코드 0을 확인한다. 이 가짜 CLI는 고정 문자열만 받고 네트워크나 인증 파일을 쓰지 않는다.
@@ -93,7 +95,7 @@ env -i HOME="$O_PROBE_DIR/home" LOCALAPPDATA="$O_PROBE_DIR/statebase" PATH="$O_P
 이 명령은 터미널에서 호출한 `o agents login` 경로만 검증한다. 새 Terminal 창을 여는 검사가 허용된 경우에만 다음 명령을 실행하고, 새 창에서 `PROBE`를 입력해 `FAKE-TTY-OK`가 나오는지 확인한다. macOS 자동화 권한을 거부한 경우 오류가 표시되는지도 별도로 기록한다. 이 검사는 위에서 만든 가짜 CLI만 사용한다.
 
 ```sh
-env -i HOME="$O_PROBE_DIR/home" LOCALAPPDATA="$O_PROBE_DIR/statebase" PATH="$O_PROBE_DIR/bin:/usr/bin:/bin" "$O_PROBE_DIR/bin/o" agents open-login codex --clean
+env -i HOME="$O_PROBE_DIR/home" LOCALAPPDATA="$O_PROBE_DIR/statebase" PATH="$O_PROBE_DIR/bin:/usr/bin:/bin" "$O_PROBE_DIR/bin/o" agents open-login codex
 ```
 
 실제 계정으로 공식 CLI 로그인을 확인해야 한다면 사용자가 직접 기존 공식 로그인 절차를 수행하고, GUI에 입력창이 보이는지와 터미널에서 이어지는지만 관찰한다. 인증 파일·토큰·계정 내용은 읽거나 복사하거나 보고하지 않는다.

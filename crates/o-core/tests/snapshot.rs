@@ -27,6 +27,31 @@ fn by_id(run_id: &str) -> Vec<OEvent> {
 const FIXTURE: &str = "20261101-100916-402x";
 
 #[test]
+fn branch_is_recorded_once_without_guessing_legacy_history() {
+    let mut events = by_id(FIXTURE);
+    assert_eq!(snapshot(&events).unwrap().branch, None);
+    let branch = json!({"t":"run.branch", "at":"2026-11-12T08:00:00Z", "branch":"younchan-fix"});
+    let event: OEvent = serde_json::from_value(branch.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&event).unwrap(), branch);
+    events.insert(1, event);
+    assert_eq!(snapshot(&events).unwrap().branch.as_deref(), Some("younchan-fix"));
+}
+
+#[test]
+fn run_mode_without_scheduled_round_trips_and_accepts_the_optional_marker() {
+    let legacy = json!({ "t": "run.mode", "at": "now", "runId": "old-run", "profile": "own", "context": true, "yolo": false });
+    for scheduled in [None, Some(true), Some(false)] {
+        let mut value = legacy.clone();
+        if let Some(scheduled) = scheduled {
+            value["scheduled"] = json!(scheduled);
+        }
+        let event: OEvent = serde_json::from_value(value.clone()).unwrap();
+        assert!(matches!(&event, OEvent::RunMode { scheduled: marker, .. } if *marker == scheduled));
+        assert_eq!(serde_json::to_value(event).unwrap(), value);
+    }
+}
+
+#[test]
 fn every_fixture_event_reads_back_and_writes_out_unchanged() {
     let runs = demo();
     assert!(!runs.is_empty());
@@ -178,8 +203,10 @@ fn existing_local_runs_still_read() {
     for run_id in o_core::run::store::list_runs(&home) {
         for value in o_core::run::store::read_event_values(&home, &run_id) {
             let event: OEvent = serde_json::from_value(value.clone()).unwrap_or_else(|e| panic!("{run_id}: {e}: {value}"));
-            // Written back byte for byte: same keys, same order, same numbers.
-            assert_eq!(serde_json::to_string(&event).unwrap(), value.to_string(), "{run_id}");
+            // Written back with the same keys and numbers. Key order is not compared: messages written
+            // before team.rs matched the event's order (fixed 2026-11-10) stay as they are on disk;
+            // message_integrity.rs checks the order of new ones.
+            assert_eq!(serde_json::to_value(&event).unwrap(), value, "{run_id}");
         }
     }
 }

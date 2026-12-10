@@ -15,7 +15,7 @@ pub const GRAPH: Command = Command {
 
 fn graph_main(home: &Path, args: &[String]) -> i32 {
     let Some((command, rest)) = args.split_first() else { return fail("graph 하위 명령이 필요합니다") };
-    let agent = ["O_AGENT_ROLE", "O_CARD_ID"].iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()));
+    let agent = super::inside_agent();
     if agent && (matches!(command.as_str(), "build" | "deep") || (command == "settings" && rest.iter().any(|a| a != "--json"))) {
         eprintln!("에이전트 안에서는 작업을 시작하거나 그래프 설정을 바꿀 수 없습니다. 사용자가 실행해 주세요.");
         return 2;
@@ -64,8 +64,7 @@ fn run(home: &Path, command: &str, args: &[String]) -> Result<Value, String> {
         }
         "deep" => {
             let provider = options.get("provider").and_then(|v| o_core::run::plan::ProviderId::parse(v));
-            let root = (options.get("profile").map(String::as_str).unwrap_or("project-o") == "project-o").then(o_core::agents::clean::default_root);
-            graph::deep::run(home, project.unwrap(), provider, options.get("model").map(String::as_str), root.as_deref()).map(|v| json!(v))
+            graph::deep::run(home, project.unwrap(), provider, options.get("model").map(String::as_str)).map(|v| json!(v))
         }
         "settings" => {
             if options.is_empty() { return Ok(json!(settings::read(home))); }
@@ -99,10 +98,11 @@ fn parse<'a>(command: &str, args: &'a [String]) -> Result<(std::collections::Has
         "view" | "part" | "build" | "check" | "ask" | "skeleton" | "map" => &["project"],
         "callers" => &["project", "direction", "depth"],
         "blast" => &["project", "base", "depth"],
-        "deep" => &["project", "provider", "model", "profile"],
+        "deep" => &["project", "provider", "model"],
         "settings" => &["effects", "particles", "color-by", "deep-provider", "codex-model", "claude-model", "warn-deep", "max-nodes", "depth"],
         _ => return Err(format!("알 수 없는 graph 명령: {command}")),
     };
+    o_core::run::mode::reject_removed(args)?;
     let mut options = std::collections::HashMap::new();
     let mut positional = None;
     let mut items = args.iter();
@@ -118,7 +118,6 @@ fn parse<'a>(command: &str, args: &'a [String]) -> Result<(std::collections::Has
     if matches!(command, "ask" | "callers" | "skeleton") && positional.is_none() { return Err("질의·심볼 또는 파일이 필요합니다".into()); }
     if options.get("direction").is_some_and(|v| v != "in" && v != "out") { return Err("direction은 in 또는 out이어야 합니다".into()); }
     if options.get("provider").is_some_and(|v| v != "codex" && v != "claude") { return Err("provider는 codex 또는 claude여야 합니다".into()); }
-    if options.get("profile").is_some_and(|v| v != "project-o" && v != "own") { return Err("profile은 project-o 또는 own이어야 합니다".into()); }
     if matches!(command, "callers" | "blast") && options.get("depth").is_some_and(|v| !(command == "callers" && v == "all") && !v.parse::<usize>().is_ok_and(|n| n > 0)) { return Err("depth는 양의 정수여야 합니다".into()); }
     Ok((options, positional))
 }

@@ -1,4 +1,4 @@
-import { ArrowUp, FileText, Image as ImageIcon, LoaderCircle, Plus, ShieldCheck, Square, X } from "lucide-react";
+import { ArrowUp, FileText, Image as ImageIcon, LoaderCircle, Plus, Square, X } from "lucide-react";
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 
 import {
@@ -6,7 +6,6 @@ import {
   EFFORT_WORD,
   LEAD_EFFORTS,
   LEAD_NAME,
-  LEAD_PROVIDERS,
   MODEL_ID,
   attachProblem,
   canLead,
@@ -18,54 +17,43 @@ import {
   isLeadProvider,
   modelLabel,
   restoreDraft,
+  settleDraft,
   takeDraft,
   uploadDone,
   type DraftFile,
+  type DraftPlace,
   type Drafts,
   type LeadProvider,
 } from "../../../../src/core/lead.ts";
-import { updateSettings, useSettings } from "../../data/settings.ts";
+import { composerAgentChoices } from "../../../../src/core/terminal.ts";
+import { useSettings } from "../../data/settings.ts";
 import { useLeadModels, type LeadState } from "../../data/useLead.ts";
 import { useAgentCheck } from "../../data/agents.ts";
 import type { Backend } from "../../platform/backend/index.ts";
+import { composerKey } from "../../lib/dismiss.ts";
 import { useAutoGrow } from "../../lib/autoGrow.ts";
+import { errorText } from "../../lib/format.ts";
 import { ChoiceMenu, type MenuChoice } from "../../ui/Menu.tsx";
 
 const PLACEHOLDER = "총괄에게 맡길 일을 적어 주세요 · + 로 이미지·문서 첨부";
-/** The run profile chip (project_O 프로필 사용, ADR-0013): short words, the tooltip says what each means. */
-const PROFILE_CHIP = { clean: "project_O 프로필", own: "내 설정" } as const;
-const PROFILE_TIP = {
-  clean: "project_O 프로필: 카드와 총괄을 O의 깨끗한 에이전트 프로필로 실행합니다 (개인 스킬·훅·메모리 없음). 이전 작업 컨텍스트는 그대로 넣습니다.",
-  own: "내 설정: 카드와 총괄을 이 PC의 평소 CLI 설정(스킬·훅·메모리)으로 실행합니다. 이전 작업 컨텍스트는 그대로 넣습니다.",
-} as const;
 /** The model menu's "type an id" row; a leading space never starts a model id. */
 const TYPE_MODEL = " 직접 입력";
-
-const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
  * The agents that may lead right now (`canLead`), from the check every screen shares
  * (`data/agents.ts`). The last launch's answer counts until this one's arrives, so a lead
  * can be picked at once instead of after the 8–10 s check.
  */
-function useLeadAgents(api: Backend, clean: boolean) {
-  const check = useAgentCheck(api, clean);
+function useLeadAgents(api: Backend) {
+  const check = useAgentCheck(api);
   const agents = check.agents ?? (check.checking ? undefined : []);
   const usable = (agents ?? []).filter(canLead);
-  /** Why a lead agent cannot be picked now (on the disabled row), or what to know about a usable one. */
-  const why = (id: LeadProvider): string | undefined => {
-    const status = agents?.find((a) => a.id === id);
-    if (!status?.installed) return "설치되지 않았습니다 · 설정 → 에이전트";
-    if (status.loggedIn === false) return "로그인이 필요합니다 · 설정 → 에이전트";
-    if (status.loggedIn !== true) return "로그인 상태를 CLI가 알려 주지 않습니다";
-    return undefined;
-  };
-  return { checking: agents === undefined, usable: usable.map((a) => a.id as LeadProvider), why };
+  return { checking: agents === undefined, usable: usable.map((a) => a.id as LeadProvider), agents };
 }
 
 /**
  * The lead chat composer, after Orca's: one box with the attachments, the message, and a
- * footer — attach and run profile on the left; agent·effort, the busy mark and send (stop
+ * footer — attach and the YOLO mark on the left; agent·effort, the busy mark and send (stop
  * while the lead answers) on the right. Sending goes through `useLead` (ADR-0008).
  */
 export function Composer({
@@ -73,12 +61,17 @@ export function Composer({
   api,
   project,
   lead,
+  terminal,
+  onTerminal,
   onAgents,
 }: {
   inputRef: RefObject<HTMLTextAreaElement | null>;
   api: Backend;
   project: string | undefined;
   lead: LeadState;
+  /** This tab's agent menu picked the Antigravity terminal (ADR-0042): its pane, not this box, takes the turn. */
+  terminal?: boolean;
+  onTerminal?: (on: boolean) => void | Promise<void>;
   onAgents: () => void;
 }) {
   const settings = useSettings();
@@ -90,7 +83,7 @@ export function Composer({
     const timer = window.setInterval(refresh, 2000);
     return () => { live = false; window.clearInterval(timer); };
   }, [api]);
-  const { checking, usable, why } = useLeadAgents(api, settings.clean);
+  const { checking, usable, agents } = useLeadAgents(api);
   // Each open lead conversation keeps its own draft (ADR-0034); switching tabs shows that tab's,
   // and an upload or a failed send lands back in the draft it came from (src/core/lead.ts `Drafts`).
   const [drafts, setDrafts] = useState<Drafts>({});
@@ -105,17 +98,13 @@ export function Composer({
   // A notice is about the project it was raised in.
   useEffect(() => setNotice(undefined), [key]);
   // A draft typed before the answer named the project's thread moves to the key that answer
-  // gives; drafts between open tabs stay where they were typed.
-  const prevKey = useRef(key);
+  // gives; drafts between open tabs and between projects stay where they were typed (#86).
+  const place: DraftPlace = { project, thread: lead.selected };
+  const prevPlace = useRef(place);
   useEffect(() => {
-    const from = prevKey.current;
-    prevKey.current = key;
-    if (from === key || from.includes("#") || !key.includes("#")) return;
-    setDrafts((d) => {
-      const gone = draftOf(d, from);
-      if (!gone.text && !gone.files.length) return d;
-      return restoreDraft(takeDraft(d, from).drafts, key, gone);
-    });
+    const from = prevPlace.current;
+    prevPlace.current = place;
+    setDrafts((d) => settleDraft(d, from, place));
   }, [key]);
   /** `model` "" is the CLI's default (no `--model`). */
   const [picked, setPicked] = useState<{ agent: LeadProvider; model: string; effort: string }>();
@@ -123,12 +112,16 @@ export function Composer({
   const leadButton = useRef<HTMLButtonElement>(null);
 
   // The message's agent: the one picked here, else Settings → 총괄, else the first that can lead.
-  const agent: LeadProvider | undefined = [picked?.agent, settings.leadAgent, ...usable].find((a): a is LeadProvider => !!a && usable.includes(a));
+  // Antigravity is terminal-fixed (ADR-0042): never a chat provider, the menu offers it as "Antigravity · 터미널".
+  const chatUsable: LeadProvider[] = usable.filter((id) => id !== "agy");
+  const agent: LeadProvider | undefined = [picked?.agent, settings.leadAgent, ...chatUsable].find((a): a is LeadProvider => !!a && chatUsable.includes(a));
+  // With no chat agent at all the menu stays (Antigravity · 터미널 may still be picked).
+  const agyInstalled = Boolean(agents?.some((a) => a.id === "agy" && a.installed));
   const mine = picked?.agent === agent ? picked : undefined;
   const effort = agent ? effortFor(agent, mine ? mine.effort : settings.leadEffort) : undefined;
   // The model: picked here for this agent, else its default in Settings → 총괄.
   const model = mine ? mine.model : agent ? (settings.leadModels[agent] ?? "") : "";
-  const models = useLeadModels(api, agent);
+  const models = useLeadModels(api, agent, project);
   const [typing, setTyping] = useState<{ draft: string; error?: string }>();
 
   const finishTyping = (apply: boolean) => {
@@ -156,6 +149,7 @@ export function Composer({
       ]
     : [];
   const modelName = agent ? modelLabel(models.models, model) : undefined;
+  const supportedEfforts = models.models.find((m) => m.id === model)?.efforts;
 
   const uploading = files.some((f) => !f.saved && !f.error);
   const busy = lead.busy;
@@ -168,7 +162,7 @@ export function Composer({
       : uploading
         ? "첨부를 올리는 중입니다"
         : undefined;
-  const canSend = Boolean(text.trim()) && !blocker && !busy && Boolean(agent) && yolo !== undefined;
+  const canSend = Boolean(text.trim()) && !blocker && !busy && Boolean(agent) && yolo !== undefined && !terminal;
   const dispatched = lead.thread?.events.some((event) => event.t === "lead.dispatch") ?? false;
 
   const addFiles = (list: FileList | File[]) => {
@@ -198,9 +192,9 @@ export function Composer({
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!canSend || !agent || !project) {
+    if (!canSend || !agent || !project || terminal) {
       // A send that cannot go says why, the lead still answering included.
-      if (text.trim() && (blocker || busy)) setNotice(blocker ?? "총괄이 아직 답하는 중입니다. 끝나거나 중지한 뒤 보내세요");
+      if (text.trim() && (blocker || busy || terminal)) setNotice(blocker ?? (terminal ? "터미널에서 Antigravity와 직접 대화합니다" : "총괄이 아직 답하는 중입니다. 끝나거나 중지한 뒤 보내세요"));
       return;
     }
     const from = key;
@@ -209,7 +203,7 @@ export function Composer({
     setDrafts((d) => takeDraft(d, from).drafts);
     setNotice(undefined);
     try {
-      await lead.send({ provider: agent, model: model || undefined, effort, text: taken.text, attachments, clean: settings.clean });
+      await lead.send({ provider: agent, model: model || undefined, effort, text: taken.text, attachments });
     } catch (e) {
       // Nothing was recorded: give the message and its attachments back, to the draft they came from.
       setDrafts((d) => restoreDraft(d, from, taken));
@@ -225,18 +219,7 @@ export function Composer({
     }
   };
 
-  const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-    if (event.ctrlKey && !event.altKey && !event.metaKey) {
-      event.preventDefault();
-      const input = event.currentTarget;
-      input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
-      setText(input.value);
-    } else if (!event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      event.preventDefault();
-      if (!event.repeat) void submit();
-    }
-  };
+  const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => composerKey(event, setText, () => void submit());
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (event.clipboardData.files.length > 0) {
       event.preventDefault();
@@ -363,69 +346,63 @@ export function Composer({
           >
             <Plus className="size-4" aria-hidden="true" />
           </button>
-          <ChoiceMenu
-            label={`실행 프로필: ${settings.clean ? PROFILE_CHIP.clean : PROFILE_CHIP.own}`}
-            title={settings.clean ? PROFILE_TIP.clean : PROFILE_TIP.own}
-            triggerClass={quiet}
-            trigger={
-              <>
-                <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
-                {/* Narrow: the icon alone; the menu's label still names the profile. */}
-                <span className="@max-md:sr-only">{settings.clean ? PROFILE_CHIP.clean : PROFILE_CHIP.own}</span>
-              </>
-            }
-            groups={[
-              {
-                label: "project_O 프로필 사용 (설정 → 에이전트와 같음)",
-                value: settings.clean ? "clean" : "own",
-                onChoose: (v) => updateSettings({ clean: v === "clean" }),
-                choices: [
-                  { value: "clean", label: "project_O 프로필", hint: "개인 스킬·훅·메모리 없이 공식 CLI만 (기본)" },
-                  { value: "own", label: "내 설정", hint: "이 PC의 평소 CLI 설정(스킬·훅·메모리) 그대로" },
-                ],
-              },
-            ]}
-          />
           {yolo && <span className="rounded-full border border-destructive bg-destructive px-2 py-0.5 text-xs font-semibold text-destructive-foreground" title="승인 없이 파일 수정과 명령 실행이 가능합니다">YOLO</span>}
           {yolo === undefined && <span role="status" className="text-xs text-destructive">YOLO 상태 확인 중 또는 확인 실패</span>}
           <div className="ml-auto flex min-w-0 items-center gap-1.5">
-            {agent && effort ? (
+            {terminal || (agent && effort) || agyInstalled ? (
               <ChoiceMenu
-                label={`총괄 에이전트·모델·노력 수준: ${LEAD_NAME[agent]}, ${modelName ?? "기본 모델"}, ${EFFORT_WORD[effort] ?? effort}`}
+                label={terminal ? "총괄 에이전트: Antigravity · 터미널" : agent && effort ? `총괄 에이전트·모델·노력 수준: ${LEAD_NAME[agent]}, ${modelName ?? "기본 모델"}, ${EFFORT_WORD[effort] ?? effort}` : "총괄 에이전트"}
                 align="right"
                 triggerRef={leadButton}
                 stayOpen={(group, value) => group === "에이전트" || (group === "모델" && value !== TYPE_MODEL)}
                 triggerClass="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-accent focus-ring disabled:opacity-50"
                 trigger={
-                  <span className="min-w-0 truncate">
-                    <span className="font-medium text-chat-foreground">{LEAD_NAME[agent]}</span>
-                    <span className="text-chat-foreground-faint">
-                      {modelName ? ` · ${modelName}` : ""} · {EFFORT_WORD[effort] ?? effort}
+                  terminal ? (
+                    <span className="min-w-0 truncate font-medium text-chat-foreground">Antigravity · 터미널</span>
+                  ) : agent && effort ? (
+                    <span className="min-w-0 truncate">
+                      <span className="font-medium text-chat-foreground">{LEAD_NAME[agent]}</span>
+                      <span className="text-chat-foreground-faint">
+                        {modelName ? ` · ${modelName}` : ""} · {EFFORT_WORD[effort] ?? effort}
+                      </span>
                     </span>
-                  </span>
+                  ) : (
+                    <span className="min-w-0 truncate text-chat-foreground-faint">에이전트 선택</span>
+                  )
                 }
                 groups={[
                   {
                     label: "에이전트",
-                    value: agent,
-                    onChoose: (v) => isLeadProvider(v) && setPicked({ agent: v, model: settings.leadModels[v] ?? "", effort: effortFor(v, effort) }),
+                    value: terminal ? "agy" : (agent ?? ""),
+                    onChoose: (v) => {
+                      // "agy" is the terminal lead, not a chat provider (ADR-0042); the pane swaps in.
+                      // Choosing it may open the project's first tab; a failure shows here, in the
+                      // draft it was chosen in. A chat agent chosen meanwhile is the newer pick (#118).
+                      if (v === "agy") return void Promise.resolve(onTerminal?.(true)).catch((e) => keyNow.current === key && setNotice(errorText(e)));
+                      void onTerminal?.(false);
+                      if (isLeadProvider(v)) setPicked({ agent: v, model: settings.leadModels[v] ?? "", effort: effortFor(v, effort) });
+                    },
                     // Every agent that can lead is listed; one that cannot be used now says why.
-                    choices: [...LEAD_PROVIDERS.map((id) => ({ value: id, label: LEAD_NAME[id], disabled: !usable.includes(id), hint: why(id) })), { value: "devin", label: "Devin", disabled: true, hint: "총괄은 아직 지원하지 않음" }],
+                    choices: composerAgentChoices(agents ?? []),
                   },
-                  {
-                    label: "모델",
-                    // A long list (Antigravity names every model at every level) scrolls; agent and effort stay in view.
-                    scroll: true,
-                    value: model,
-                    onChoose: (v) => (v === TYPE_MODEL ? setTyping({ draft: model }) : setPicked({ agent, model: v, effort })),
-                    choices: modelChoices,
-                  },
-                  {
-                    label: "노력 수준",
-                    value: effort,
-                    onChoose: (v) => setPicked({ agent, model, effort: v }),
-                    choices: LEAD_EFFORTS[agent].map((e) => ({ value: e, label: EFFORT_WORD[e] ?? e })),
-                  },
+                  ...(agent && effort && !terminal
+                    ? [
+                        {
+                          label: "모델",
+                          // A long list (Antigravity names every model at every level) scrolls; agent and effort stay in view.
+                          scroll: true,
+                          value: model,
+                          onChoose: (v: string) => (v === TYPE_MODEL ? setTyping({ draft: model }) : setPicked({ agent, model: v, effort })),
+                          choices: modelChoices,
+                        },
+                        {
+                          label: "노력 수준",
+                          value: effort as string,
+                          onChoose: (v: string) => setPicked({ agent, model, effort: v }),
+                          choices: (supportedEfforts?.length ? supportedEfforts : LEAD_EFFORTS[agent]).map((e) => ({ value: e, label: EFFORT_WORD[e] ?? e })),
+                        },
+                      ]
+                    : []),
                 ]}
               />
             ) : (
@@ -464,7 +441,7 @@ export function Composer({
         aria-live="polite"
         className={`mx-auto mt-1.5 max-w-3xl px-1 empty:mt-0 ${notice ? "text-xs text-destructive" : "truncate text-2xs text-chat-foreground-faint"}`}
       >
-        {notice ?? (lead.thread?.busy === "unknown" ? blocker : busy ? "총괄이 답하는 중입니다. ■로 중지할 수 있습니다." : dispatched ? "기존 작업의 후속 요청은 자동 전달됩니다" : null)}
+        {notice ?? (terminal ? "터미널에서 Antigravity와 직접 대화합니다. 계획은 파일로 전달됩니다" : lead.thread?.busy === "unknown" ? blocker : busy ? "총괄이 답하는 중입니다. ■로 중지할 수 있습니다." : dispatched ? "기존 작업의 후속 요청은 자동 전달됩니다" : null)}
       </p>
     </form>
   );

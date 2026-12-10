@@ -5,6 +5,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { Plugin } from "vite";
+import { keyedRefresh } from "../../src/core/keyedRefresh.ts";
 import { MODEL_ID } from "../../src/core/lead.ts";
 import { DESKTOP_UPDATES_ONLY } from "../src/platform/updates.ts";
 
@@ -101,7 +102,7 @@ function send(res: ServerResponse, status: number, body: string) {
  * Only this machine's own address may ask. This middleware runs before Vite's host
  * check, so without it a site using DNS rebinding could read the run records.
  */
-function localHost(req: IncomingMessage): boolean {
+export function localHost(req: IncomingMessage): boolean {
   return /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host ?? "");
 }
 
@@ -110,9 +111,14 @@ function localHost(req: IncomingMessage): boolean {
  * read the runs nor make this machine run the usage CLIs. Same-origin fetches
  * either send this page's own Origin or none.
  */
-function sameOrigin(req: IncomingMessage): boolean {
+export function sameOrigin(req: IncomingMessage): boolean {
   const origin = req.headers.origin;
-  return !origin || origin === `http://${req.headers.host}`;
+  // A browser says where a request comes from even when it sends no Origin (an <img> on another site).
+  const site = req.headers["sec-fetch-site"];
+  if (site && site !== "same-origin" && site !== "none") return false;
+  if (origin) return origin === `http://${req.headers.host}`;
+  // A state change needs browser origin evidence; headerless local clients are read-only.
+  return req.method === "GET" || req.method === "HEAD" || site === "same-origin";
 }
 
 /** `/agents/<id>/<action>` with a known agent id, the only ones `o agents` takes. */
@@ -121,7 +127,7 @@ const AGENT_ACTION = /^\/agents\/(claude|codex|agy|opencode|devin)\/(install|log
 /** A PR number or github.com pull address, as `o review` takes it (platform/backend PR_SELECTOR). */
 const PR_SELECTOR = /^(?:[1-9]\d{0,6}|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d{0,6})$/;
 /** An absolute folder; `o review`'s policy check decides whether it may be a project. */
-const ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\/)/;
+const ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\/(?!\/))/;
 /** Settings → 에이전트 → 하루 사용 예산: the day's allowance, percent of the weekly window. */
 const BUDGET_PERCENT = /^1[234]$/;
 
@@ -136,21 +142,11 @@ const LEAD_PROVIDER = /^(claude|codex|agy)$/;
 const LEAD_EFFORT = /^(minimal|low|medium|high|xhigh|max)$/;
 const THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const PLAN_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}-p\d{1,4}$/;
+const PROPOSAL_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}-f\d{1,4}$/;
 /** A waiting approval's id (`<threadId>-a<n>`, crates/o-core/src/lead/approvals.rs); `o lead decide` checks it again. */
 const APPROVAL_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}-a\d{1,6}$/;
-/** How long a lead model list is reused before the CLI is asked again (the Tauri `lead_models` keeps it as long). */
-const MODELS_TTL_MS = 10 * 60_000;
-const leadModels = new Map<string, { at: number; out: string }>();
-
-/** `o lead models`, kept a few minutes per agent; a failed listing is not kept. */
-function cachedModels(provider: string): Promise<string> {
-  const hit = leadModels.get(provider);
-  if (hit && Date.now() - hit.at < MODELS_TTL_MS) return Promise.resolve(hit.out);
-  return o(["lead", "models", "--provider", provider]).then((out) => {
-    leadModels.set(provider, { at: Date.now(), out });
-    return out;
-  });
-}
+/** Terminal session ids as `o term` makes them (crates/o-core/src/term `is_session_id`); it checks them again. */
+const TERM_ID = /^t-\d{8}-\d{6}-[A-Za-z0-9]{4}$/;
 
 /**
  * `o lead stop` for one project; none without an existing absolute folder. Without
@@ -197,11 +193,12 @@ async function lead(req: IncomingMessage, res: ServerResponse, path: string, que
   }
   if (req.method === "GET" && path === "/lead/models") {
     const provider = query.get("provider") ?? "";
-    if (!LEAD_PROVIDER.test(provider)) {
+    if (!/^(claude|codex|opencode|devin|agy)$/.test(provider)) {
       fail(400, "에이전트가 필요합니다");
       return true;
     }
-    run(cachedModels(provider));
+    const project = query.get("project");
+    run(o(["lead", "models", "--provider", provider, ...(project ? ["--project", project] : []), ...(query.get("refresh") === "true" ? ["--refresh"] : [])]));
     return true;
   }
   if (req.method !== "POST" || !path.startsWith("/lead/")) return false;
@@ -288,16 +285,30 @@ async function lead(req: IncomingMessage, res: ServerResponse, path: string, que
   }
   if (path === "/lead/dispatch") {
     const plan = query.get("plan") ?? "";
-    if (!PLAN_ID.test(plan)) {
-    fail(400, "계획 id 형식이 아닙니다");
-    return true;
-  }
+    const mode = query.get("mode");
+    if (!PLAN_ID.test(plan) || (mode !== "normal" && mode !== "yolo")) {
+      fail(400, "계획 id와 화면에서 확인한 실행 모드가 필요합니다");
+      return true;
+    }
+    let expected: Buffer;
+    try { expected = await body(req, 4 * 1024 * 1024); JSON.parse(expected.toString("utf8")); }
+    catch { fail(400, "화면에서 확인한 계획이 필요합니다"); return true; }
     run(o(["about", "--json"]).then((text) => {
       const caps: unknown = JSON.parse(text).capabilities;
-      if (!Array.isArray(caps) || !caps.includes("work-graph-v1") || !caps.includes("lead-worktrees-v1") || !caps.includes("lead-copy-workspaces-v1")) {
+      if (!Array.isArray(caps) || !caps.includes("work-graph-v1") || !caps.includes("lead-worktrees-v1") || !caps.includes("lead-copy-workspaces-v1") || !caps.includes("approved-run-input-v1")) {
         throw new Error("O CLI가 작업 그래프와 워크트리 격리를 지원하지 않습니다. 앱과 같은 버전의 O CLI를 다시 빌드하세요");
       }
-      return oWithInput(["lead", "dispatch", plan, "--profile", query.get("clean") === "1" ? "project-o" : "own"], Buffer.alloc(0), 60_000);
+      return oWithInput(["lead", "dispatch", plan, "--mode", mode, "--expected-plan"], expected, 60_000);
+    }));
+    return true;
+  }
+  if (path === "/lead/forward") {
+    const proposal = query.get("proposal") ?? "";
+    if (!PROPOSAL_ID.test(proposal)) { fail(400, "요청 제안 id 형식이 아닙니다"); return true; }
+    run(o(["about", "--json"]).then((text) => {
+      const caps: unknown = JSON.parse(text).capabilities;
+      if (!Array.isArray(caps) || !caps.includes("overall-review-v1")) throw new Error("이 O CLI는 전체 총괄의 요청 전달을 지원하지 않습니다. 앱과 같은 버전의 O CLI를 다시 빌드하세요");
+      return o(["lead", "forward", proposal]);
     }));
     return true;
   }
@@ -326,7 +337,7 @@ async function lead(req: IncomingMessage, res: ServerResponse, path: string, que
     return true;
   }
   if (path === "/lead/send") {
-    let input: { thread?: unknown; provider?: unknown; model?: unknown; effort?: unknown; text?: unknown; attachments?: unknown; clean?: unknown };
+    let input: { thread?: unknown; provider?: unknown; model?: unknown; effort?: unknown; text?: unknown; attachments?: unknown };
     try {
       input = JSON.parse((await body(req, 256 * 1024)).toString("utf8"));
     } catch {
@@ -357,7 +368,7 @@ async function lead(req: IncomingMessage, res: ServerResponse, path: string, que
     }
     const model = typeof input.model === "string" && input.model ? ["--model", input.model] : [];
     const args = ["lead", "send", "--manual-dispatch", "--project", project, ...(typeof input.thread === "string" ? ["--thread", input.thread] : []), "--provider", provider, ...model, ...effort, ...files.flatMap((f) => ["--attach", f])];
-    run(oWithInput([...args, "--profile", input.clean === true ? "project-o" : "own", "-"], Buffer.from(input.text, "utf8"), LEAD_TIMEOUT_MS));
+    run(oWithInput([...args, "-"], Buffer.from(input.text, "utf8"), LEAD_TIMEOUT_MS));
     return true;
   }
   return false;
@@ -400,7 +411,7 @@ async function graph(req: IncomingMessage, res: ServerResponse, path: string, qu
   if (path === "/graph/build") return project ? run(["build", "--project", project], GRAPH_TIMEOUT_MS) : fail(400, "프로젝트가 필요합니다");
   if (path === "/graph/deep") {
     if (!project) return fail(400, "프로젝트가 필요합니다");
-    const args = ["deep", "--project", project, "--profile", input.clean === true ? "project-o" : "own"];
+    const args = ["deep", "--project", project];
     if (input.provider != null) {
       if (typeof input.provider !== "string" || !GRAPH_PROVIDER.test(input.provider)) return fail(400, "Deep 에이전트는 codex 또는 claude입니다");
       args.push("--provider", input.provider);
@@ -420,6 +431,50 @@ async function graph(req: IncomingMessage, res: ServerResponse, path: string, qu
       else return fail(400, `설정이 올바르지 않습니다: ${key}`);
     }
     return run(args);
+  }
+  return false;
+}
+
+/** A document path as `o dream read` takes it: relative, Markdown, no climbing out, never read as an option; it checks the list again. */
+const DREAM_DOC = /^(?![\\/-])(?!.*(?:^|[\\/])\.\.(?:[\\/]|$))[^:*?"<>|\0]{1,400}\.md$/i;
+
+/** The Wiki and Dreaming tabs' twins of the Tauri dream_* commands (app/src-tauri/src/commands/dream.rs, ADR-0041). */
+function dream(req: IncomingMessage, res: ServerResponse, path: string, query: URLSearchParams): boolean {
+  const fail = (status: number, message: string) => {
+    send(res, status, JSON.stringify({ error: message }));
+    return true;
+  };
+  const run = (work: Promise<string>) => {
+    void work.then((out) => send(res, 200, out), (e: Error) => fail(500, e.message));
+    return true;
+  };
+  if (req.method === "GET" && path === "/dream/changes") return run(o(["dream", "changes", "--json"]));
+  if (req.method === "POST" && path === "/dream/revert") {
+    return run(
+      body(req, 4096).then((input) => {
+        const { id, reverted } = JSON.parse(input.toString("utf8")) as { id?: unknown; reverted?: unknown };
+        if (typeof id !== "string" || !/^[0-9a-f]{16}$/.test(id)) throw new Error("변경 ID가 올바르지 않습니다");
+        return o(["dream", reverted === false ? "restore" : "revert", id]);
+      }),
+    );
+  }
+  if (req.method === "GET" && (path === "/dream/list" || path === "/dream/graph")) return run(o(["dream", path.slice("/dream/".length), "--json"]));
+  if (req.method === "GET" && path === "/dream/read") {
+    const document = query.get("path") ?? "";
+    return DREAM_DOC.test(document) ? run(o(["dream", "read", document, "--json"])) : fail(400, "문서 경로가 올바르지 않습니다");
+  }
+  if (req.method === "POST" && path === "/dream/add") {
+    // The material goes to `o dream add -` as sent: it checks every field itself.
+    return run(body(req, 8 * 1024 * 1024).then((input) => oWithInput(["dream", "add", "-"], input, 60_000), () => Promise.reject(new Error("자료가 너무 큽니다"))));
+  }
+  if (req.method === "POST" && path === "/dream/remove") {
+    return run(
+      body(req, 4096).then((input) => {
+        const document = (JSON.parse(input.toString("utf8")) as { path?: unknown }).path;
+        if (typeof document !== "string" || !DREAM_DOC.test(document)) throw new Error("문서 경로가 올바르지 않습니다");
+        return o(["dream", "remove", document]);
+      }),
+    );
   }
   return false;
 }
@@ -477,11 +532,56 @@ async function projects(req: IncomingMessage, res: ServerResponse, path: string,
 }
 
 /**
+ * The terminal sessions' twins of the Tauri term_* commands (app/src-tauri/src/commands/term.rs, ADR-0042).
+ * Only the read routes and resize are offered: a local process can forge Origin, so
+ * the dev server cannot tell a person from an agent (ADR-0042 구현 메모) — the
+ * human-only operations (open, write, paste, close, `agy` changes) live in the
+ * Tauri commands and `o` itself instead.
+ */
+export async function term(req: IncomingMessage, res: ServerResponse, path: string, query: URLSearchParams): Promise<boolean> {
+  const fail = (status: number, message: string) => {
+    send(res, status, JSON.stringify({ error: message }));
+    return true;
+  };
+  const run = (p: Promise<string>) => {
+    void p.then((out) => send(res, 200, out || "{}"), (e: Error & { code?: number }) => fail(e.code === 2 ? 409 : 500, e.message));
+    return true;
+  };
+  const jsonBody = async () => {
+    try {
+      const data: unknown = JSON.parse((await body(req, 65_536)).toString("utf8"));
+      return data && typeof data === "object" ? (data as Record<string, unknown>) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const idOf = (data: Record<string, unknown> | undefined): string | undefined => (typeof data?.id === "string" && TERM_ID.test(data.id) ? data.id : undefined);
+  if (req.method === "GET" && path === "/term") return run(o(["term", "list", "--json"]));
+  if (req.method === "GET" && path === "/term/read") {
+    const id = query.get("id") ?? "";
+    const offset = query.get("offset") ?? "";
+    if (!TERM_ID.test(id) || !/^\d{1,20}$/.test(offset)) return fail(400, "터미널 ID나 위치가 올바르지 않습니다");
+    return run(o(["term", "read", id, "--offset", offset, "--json"]));
+  }
+  if (req.method !== "POST") return false;
+  // Human-only mutations are deliberately absent (see the comment above `term`).
+  if (path === "/term/resize") {
+    const input = await jsonBody();
+    const id = idOf(input);
+    const dim = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 32767;
+    if (!id || !dim(input?.cols) || !dim(input?.rows)) return fail(400, "터미널 크기가 올바르지 않습니다");
+    return run(o(["term", "resize", id, String(input.cols), String(input.rows)]));
+  }
+  return false;
+}
+
+/**
  * Dev-server stand-in for the desktop shell (src/platform/backend, src/data/useLiveRuns.ts): runs, usage,
  * agent CLI status, the official install and sign-in, and About, each through `o`.
  */
 export function liveRuns(): Plugin {
-  let refreshing: Promise<string> | undefined;
+  // One usage probe at a time: a refresh asked while one runs is read after it, not answered with it.
+  const refreshUsage = keyedRefresh(() => o(["usage", "--json"]));
   const error = (res: ServerResponse) => (e: Error) => send(res, 500, JSON.stringify({ error: e.message }));
   return {
     name: "project-o-live-runs",
@@ -502,14 +602,17 @@ export function liveRuns(): Plugin {
         if (req.method === "GET" && path === "/runs") return void o(["runs", "--json", ...withSessions]).then((out) => send(res, 200, out), error(res));
         if (req.method === "GET" && path === "/resources") return void o(["resources", "--json"]).then((out) => send(res, 200, out), error(res));
         if (req.method === "POST" && path === "/resources/recover") {
-          const id = new URLSearchParams(req.url?.split("?")[1] ?? "").get("id") ?? "";
+          const params = new URLSearchParams(req.url?.split("?")[1] ?? "");
+          const id = params.get("id") ?? "";
           if (!/^[1-9][0-9]{0,18}$/.test(id)) return send(res, 400, JSON.stringify({ error: "예약 ID가 올바르지 않습니다" }));
-          return void o(["resources", "recover", id]).then(() => send(res, 200, JSON.stringify({ ok: true })), error(res));
+          const confirmed = params.get("confirmExited");
+          if (confirmed !== null && confirmed !== "1") return send(res, 400, JSON.stringify({ error: "종료 확인 값이 올바르지 않습니다" }));
+          return void o(["resources", "recover", id, ...(confirmed === "1" ? ["--confirm-exited"] : [])]).then(() => send(res, 200, JSON.stringify({ ok: true })), error(res));
         }
         if (req.method === "GET" && path === "/usage") return void o(["usage", "--cached", "--json"]).then((out) => send(res, 200, out), error(res));
         if (req.method === "POST" && path === "/usage/refresh") {
-          refreshing ??= o(["usage", "--json"]).finally(() => (refreshing = undefined));
-          return void refreshing.then((out) => send(res, 200, out), error(res));
+          // Always the person's own CLI setup (ADR-0052); an old `?profile=` is ignored.
+          return void refreshUsage("own").then((out) => send(res, 200, out), error(res));
         }
         const query = new URLSearchParams(req.url?.split("?")[1] ?? "");
         if (req.method === "GET" && path === "/changes") {
@@ -531,13 +634,37 @@ export function liveRuns(): Plugin {
           if (value !== "on" && value !== "off") return send(res, 400, JSON.stringify({ error: "하루 사용 예산은 on 또는 off입니다" }));
           return void o(["budget", "--json", "--cached", `--${value}`]).then((out) => send(res, 200, out), error(res));
         }
+        if (req.method === "GET" && path === "/ram") return void o(["ram", "--json"]).then((out) => send(res, 200, out), error(res));
+        if (req.method === "POST" && path === "/ram") {
+          // RAM 상한 (ADR-0037): `o ram --on|--off --percent <n>`; `o ram` checks the range again.
+          const args = ["ram", "--json"];
+          const enabled = query.get("enabled");
+          const percent = query.get("percent");
+          if (enabled !== null && enabled !== "on" && enabled !== "off") return send(res, 400, JSON.stringify({ error: "RAM 상한은 on 또는 off입니다" }));
+          if (percent !== null && !/^(5\d|[6-8]\d|9[0-5])$/.test(percent)) return send(res, 400, JSON.stringify({ error: "RAM 상한은 50~95 사이의 정수입니다" }));
+          if (enabled !== null) args.push(`--${enabled}`);
+          if (percent !== null) args.push("--percent", percent);
+          return void o(args).then((out) => send(res, 200, out), error(res));
+        }
+        if (req.method === "GET" && path === "/billing") return void o(["billing", "--json"]).then((out) => send(res, 200, out), error(res));
+        if (req.method === "GET" && path === "/fallback") return void o(["fallback", "--json"]).then((out) => send(res, 200, out), error(res));
+        if (req.method === "POST" && path === "/fallback") {
+          void body(req, 4096).then((data) => o(["fallback", "--settings", data.toString("utf8"), "--json"])).then((out) => send(res, 200, out), error(res));
+          return;
+        }
+        if (req.method === "POST" && path === "/billing") {
+          // API 과금 (ADR-0035 개정 1): `o billing --warn|--subscription`.
+          const mode = query.get("mode");
+          if (mode !== "warn" && mode !== "subscription") return send(res, 400, JSON.stringify({ error: "API 과금 설정은 warn 또는 subscription입니다" }));
+          return void o(["billing", "--json", `--${mode}`]).then((out) => send(res, 200, out), error(res));
+        }
           if (req.method === "GET" && path === "/yolo") return void o(["yolo", "--json"]).then((out) => send(res, 200, out), error(res));
           if (req.method === "POST" && path === "/yolo") {
             void (async () => {
-            let change: { enabled?: boolean; maxCards?: number; perHour?: number; dedupeMinutes?: number };
+            let change: { enabled?: boolean; bypass?: boolean; maxCards?: number; perHour?: number; dedupeMinutes?: number };
             try { change = JSON.parse((await body(req, 4096)).toString("utf8")); }
             catch { return send(res, 400, JSON.stringify({ error: "설정이 올바르지 않습니다" })); }
-            if (!change || typeof change !== "object" || (change.enabled !== undefined && typeof change.enabled !== "boolean") ||
+            if (!change || typeof change !== "object" || (change.enabled !== undefined && typeof change.enabled !== "boolean") || (change.bypass !== undefined && typeof change.bypass !== "boolean") ||
                 [change.maxCards, change.perHour, change.dedupeMinutes].some((v) => v !== undefined && (!Number.isInteger(v) || typeof v !== "number"))) {
               return send(res, 400, JSON.stringify({ error: "설정이 올바르지 않습니다" }));
             }
@@ -546,12 +673,19 @@ export function liveRuns(): Plugin {
             if (change.perHour !== undefined) args.push("--per-hour", String(change.perHour));
             if (change.dedupeMinutes !== undefined) args.push("--dedupe-minutes", String(change.dedupeMinutes));
             if (change.enabled !== undefined) args.push(change.enabled ? "--on" : "--off");
+            if (change.bypass !== undefined) args.push("--bypass", change.bypass ? "on" : "off");
             return void o(args).then((out) => send(res, 200, out), error(res));
             })();
             return;
           }
-        const clean = query.get("clean") === "1" ? ["--clean"] : [];
-        if (req.method === "GET" && path === "/agents") return void o(["agents", "status", "--json", ...clean]).then((out) => send(res, 200, out), error(res));
+        // Antigravity state is read-only here: a local process can forge Origin, so the
+        // dev server cannot tell a person from an agent (ADR-0042 구현 메모). `o agy`
+        // changes run through the Tauri command or `o` itself.
+        if (req.method === "GET" && path === "/agy") return void o(["agy", "--json"]).then((out) => send(res, 200, out), error(res));
+        if (path === "/term" || path?.startsWith("/term/")) {
+          return void term(req, res, path, query).then((handled) => (handled ? undefined : next()), error(res));
+        }
+        if (req.method === "GET" && path === "/agents") return void o(["agents", "status", "--json"]).then((out) => send(res, 200, out), error(res));
         if (req.method === "GET" && path === "/agents/catalog") return void o(["agents", "list", "--all", "--json"]).then((out) => send(res, 200, out), error(res));
         if (req.method === "POST" && path === "/agents/terminal") return void o(["agents", "terminal", "--json"]).then((out) => send(res, 200, out), error(res));
         if (req.method === "GET" && path === "/about") return void o(["about", "--json"]).then((out) => send(res, 200, JSON.stringify({ ...JSON.parse(out), commit: "", builtAt: "" })), error(res));
@@ -590,7 +724,7 @@ export function liveRuns(): Plugin {
           if (!PR_SELECTOR.test(pr) || !ABSOLUTE.test(project) || !existsSync(project)) {
             return send(res, 400, JSON.stringify({ error: "PR 번호(또는 github.com PR 주소)와 프로젝트 폴더가 필요합니다" }));
           }
-          return void o(["review", pr, "--post", "--detach", "--profile", query.get("clean") === "1" ? "project-o" : "own"], 120_000, project).then((out) => send(res, 200, out), error(res));
+          return void o(["review", pr, "--post", "--detach"], 120_000, project).then((out) => send(res, 200, out), error(res));
         }
         if (req.method === "GET" && path === "/tokens") {
           const project = query.get("project");
@@ -602,14 +736,15 @@ export function liveRuns(): Plugin {
         if (path?.startsWith("/graph/")) {
           return void graph(req, res, path, query).then((handled) => (handled ? undefined : next()), error(res));
         }
+        if (path?.startsWith("/dream/") && dream(req, res, path, query)) return;
         if (path?.startsWith("/lead/")) {
           return void lead(req, res, path, query).then((handled) => (handled ? undefined : next()), error(res));
         }
         const action = req.method === "POST" ? AGENT_ACTION.exec(path ?? "") : null;
         if (action) {
           const [, id, verb] = action;
-          const args = verb === "install" ? ["agents", "install", id, "--json"] : ["agents", "open-login", id, "--json", ...clean];
-          return void o(args, verb === "install" ? INSTALL_TIMEOUT_MS : 60_000).then((out) => send(res, 200, out), error(res));
+          const args = verb === "install" ? ["agents", "install", id, "--json"] : ["agents", "open-login", id, "--json"];
+          return void o(args, verb === "login" ? 60_000 : INSTALL_TIMEOUT_MS).then((out) => send(res, 200, out), error(res));
         }
         next();
       });

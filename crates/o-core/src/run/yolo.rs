@@ -27,6 +27,9 @@ pub const ENABLED_KEY: &str = "yoloEnabled";
 pub const MAX_CARDS_KEY: &str = "autoRunMaxCards";
 pub const PER_HOUR_KEY: &str = "autoRunPerHour";
 pub const DEDUPE_KEY: &str = "autoRunDedupeMinutes";
+/// The person's switch that lets agents run an agent CLI with its permission-bypass switches;
+/// the guard hook reads the same key (ADR-0053). Only `true` opens it.
+pub const BYPASS_KEY: &str = o_guard::hook::BYPASS_ALLOWED_KEY;
 
 /// One adjustable limit: the range Settings offers and the default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -74,6 +77,17 @@ pub fn write_enabled(home: &Path, enabled: bool) -> Result<bool, String> {
     Ok(enabled)
 }
 
+/// Whether agents may run an agent CLI with its permission-bypass switches (default closed).
+pub fn read_bypass(home: &Path) -> bool {
+    read_settings(home).get(BYPASS_KEY).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Opens or closes them (`o yolo --bypass on|off`, Settings → 에이전트).
+pub fn write_bypass(home: &Path, open: bool) -> Result<bool, String> {
+    write_setting(home, BYPASS_KEY, Value::Bool(open))?;
+    Ok(open)
+}
+
 /// The auto-run limits; a missing or out-of-range value is its default.
 pub fn read_limits(home: &Path) -> Limits {
     let settings = read_settings(home);
@@ -109,6 +123,8 @@ pub struct Report {
     pub budget_enabled: bool,
     pub auto_run: Limits,
     pub bounds: Value,
+    /// Agents may run an agent CLI with its permission-bypass switches (ADR-0053).
+    pub bypass_allowed: bool,
 }
 
 pub fn report(home: &Path) -> Report {
@@ -117,6 +133,7 @@ pub fn report(home: &Path) -> Report {
         budget_enabled: budget::read_enabled(home),
         auto_run: read_limits(home),
         bounds: json!({ "maxCards": MAX_CARDS, "perHour": PER_HOUR, "dedupeMinutes": DEDUPE_MINUTES }),
+        bypass_allowed: read_bypass(home),
     }
 }
 

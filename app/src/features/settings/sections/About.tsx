@@ -28,9 +28,7 @@ function AboutSection({ api, about, source }: { api: Backend; about: AboutState;
     ["빌드 날짜", about.data?.builtAt ? new Date(about.data.builtAt).toLocaleString("ko-KR") : "로컬 빌드"],
     ["데이터 출처", sourceWord],
     ["연결", kindWord],
-    ["O 상태 폴더", about.data?.home ? <Path path={about.data.home} /> : value(about.data?.home)],
-    ["에이전트 프로필 폴더", about.data?.agentsHome ? <Path path={about.data.agentsHome} /> : value(about.data?.agentsHome)],
-  ];
+    ["O 상태 폴더", about.data?.home ? <Path path={about.data.home} /> : value(about.data?.home)],  ];
   return (
     <Section title="정보" description="이 앱의 버전과 데이터가 있는 곳입니다.">
       <dl className="divide-y">

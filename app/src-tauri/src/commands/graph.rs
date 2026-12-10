@@ -2,23 +2,12 @@
 //! The view and the settings are read from O's state; build runs grafly ($0) and Deep runs
 //! the official CLI the person chose, once per click.
 
-use std::path::Path;
-
-use o_core::agents::clean;
 use o_core::graph::{self, settings};
 use o_core::run::plan::ProviderId;
 use o_core::run::store;
 use serde_json::{json, Value};
 
-use super::blocking;
-
-/// An absolute folder that exists; o-core checks again whether it may be a project.
-fn project_arg(project: &str) -> Result<(), String> {
-    if !Path::new(project).is_absolute() || !Path::new(project).is_dir() {
-        return Err(format!("프로젝트 폴더가 없습니다: {project}"));
-    }
-    Ok(())
-}
+use super::{blocking, project_arg};
 
 /// The whole graph (no project) or one project's (`o graph view --json`).
 #[tauri::command]
@@ -44,14 +33,13 @@ pub async fn graph_build(project: String) -> Result<Value, String> {
 
 /// Names and summarizes the project's areas with the person's signed-in CLI (`o graph deep`).
 #[tauri::command]
-pub async fn graph_deep(project: String, provider: Option<String>, model: Option<String>, clean: bool) -> Result<Value, String> {
+pub async fn graph_deep(project: String, provider: Option<String>, model: Option<String>) -> Result<Value, String> {
     project_arg(&project)?;
     blocking(move || {
         let home = store::default_home();
         let provider = provider.as_deref().map(|p| ProviderId::parse(p).ok_or_else(|| format!("알 수 없는 에이전트: {p}"))).transpose()?;
         let model = model.filter(|m| !m.is_empty());
-        let root = clean.then(clean::default_root);
-        graph::deep::run(&home, &project, provider, model.as_deref(), root.as_deref()).map(|done| json!(done))
+        graph::deep::run(&home, &project, provider, model.as_deref()).map(|done| json!(done))
     })
     .await?
 }

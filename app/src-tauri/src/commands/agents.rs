@@ -1,6 +1,6 @@
 //! The agent CLIs: status, the official install and sign-in (`o agents …`; dev `/api/agents`).
 
-use o_core::agents::{self, catalog, clean, ActionResult, AgentStatus};
+use o_core::agents::{self, catalog, ActionResult, AgentStatus};
 use o_core::run::plan::ProviderId;
 
 use super::blocking;
@@ -10,8 +10,8 @@ fn provider(id: &str) -> Result<ProviderId, String> {
 }
 
 #[tauri::command]
-pub async fn agents_status(clean: bool) -> Result<Vec<AgentStatus>, String> {
-    blocking(move || { o_core::sys::resolve::refresh_paths(); agents::status(&clean::default_root(), clean) }).await
+pub async fn agents_status() -> Result<Vec<AgentStatus>, String> {
+    blocking(|| { o_core::sys::resolve::refresh_paths(); agents::status() }).await
 }
 
 #[tauri::command]
@@ -26,9 +26,9 @@ pub async fn agent_install(id: String) -> Result<ActionResult, String> {
 }
 
 #[tauri::command]
-pub async fn agent_login(id: String, clean: bool) -> Result<ActionResult, String> {
+pub async fn agent_login(id: String) -> Result<ActionResult, String> {
     let provider = provider(&id)?;
-    blocking(move || { o_core::sys::resolve::ensure_paths(); agents::open_login(&clean::default_root(), provider, clean) }).await
+    blocking(move || { o_core::sys::resolve::ensure_paths(); agents::open_login(provider) }).await
 }
 
 #[tauri::command]

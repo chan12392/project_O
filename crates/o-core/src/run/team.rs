@@ -31,8 +31,18 @@ pub struct Caller {
 }
 
 impl Caller {
-    pub fn from_env(flag_run: Option<String>, flag_as: Option<String>) -> Self {
-        Caller { env_card: std::env::var("O_CARD_ID").ok(), env_run: std::env::var("O_RUN_ID").ok(), flag_run, flag_as }
+    /// A process in a card's job (`agent_job`, ADR-0043) speaks only as that card: with the
+    /// variables cleared or changed it would otherwise pass for the lead or another card.
+    pub fn from_env(flag_run: Option<String>, flag_as: Option<String>) -> Result<Self, String> {
+        use crate::sys::agent_job::{card_label, current, AgentJob};
+        let caller = Caller { env_card: std::env::var("O_CARD_ID").ok(), env_run: std::env::var("O_RUN_ID").ok(), flag_run, flag_as };
+        if let Some(AgentJob::Card(job)) = current() {
+            let named = caller.env_run.as_deref().zip(caller.env_card.as_deref()).map(|(run, card)| card_label(run, card));
+            if named.as_deref() != Some(job.as_str()) {
+                return Err("이 카드의 실행·카드 표식(O_RUN_ID, O_CARD_ID)이 바뀌어 팀 대화를 쓸 수 없습니다".into());
+            }
+        }
+        Ok(caller)
     }
 }
 
@@ -40,6 +50,10 @@ impl Caller {
 /// speak as the lead or reach another run. `me` names files (outbox, read
 /// cursor), so it must be a party of this run. Errors are the message to print.
 pub fn speaker(home: &Path, caller: Caller) -> Result<Speaker, String> {
+    if (crate::sys::agent_job::current() == Some(crate::sys::agent_job::AgentJob::Lead) || std::env::var("O_AGENT_ROLE").is_ok_and(|role| role == "lead"))
+        && (caller.env_card.as_deref().is_some_and(|card| !card.is_empty()) || caller.flag_as.as_deref().is_some_and(|name| name != "lead")) {
+        return Err("총괄은 다른 카드의 이름으로 팀 대화를 보낼 수 없습니다".into());
+    }
     let in_card = caller.env_card.as_deref().is_some_and(|c| !c.is_empty());
     let run_id = if in_card { caller.env_run } else { caller.flag_run.or(caller.env_run) };
     let me = if in_card { caller.env_card.unwrap_or_default() } else { caller.flag_as.unwrap_or_else(|| "lead".into()) };
@@ -63,10 +77,6 @@ pub enum Refused {
 }
 
 /// Checks and appends one message.
-pub fn send(home: &Path, speaker: &Speaker, to: &str, text: &str) -> Result<(), Refused> {
-    send_tracked(home, speaker, to, text, false, None).map(|_| ())
-}
-
 /// `key` makes retries by the same sender idempotent, including after a lost response.
 pub fn send_tracked(home: &Path, speaker: &Speaker, to: &str, text: &str, question: bool, key: Option<&str>) -> Result<String, Refused> {
     send_reply(home, speaker, to, text, question, key, None)
@@ -137,6 +147,10 @@ fn send_kind(home: &Path, speaker: &Speaker, to: &str, text: &str, kind: &str, k
     if !violations.is_empty() {
         return Err(Refused::Policy(violations));
     }
+    // Nobody reads "wiki" as an inbox (ADR-0041): a question or a reply sent there would wait for ever.
+    if to == crate::policy::WIKI_PARTY && !speaker.cards.iter().any(|card| card == to) && (kind != "message" || reply_to.is_some()) {
+        return Err(Refused::Io(io::Error::other("wiki에게는 질문이나 답장을 보낼 수 없습니다. 남길 내용만 메시지로 보내세요")));
+    }
     if key.is_some_and(|key| key.is_empty() || key.len() > 64 || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')) {
         return Err(Refused::Io(io::Error::other("메시지 키는 영문·숫자·-·_ 1~64자여야 합니다")));
     }
@@ -161,7 +175,7 @@ fn send_kind(home: &Path, speaker: &Speaker, to: &str, text: &str, kind: &str, k
                 return Err(io::Error::other("이미 답한 질문입니다. 기존 답변을 확인해 주세요"));
             }
         }
-        let mut event = json!({"t":"msg", "at":now_iso(), "id":id, "kind":kind, "from":speaker.me, "to":to, "text":text});
+        let mut event = json!({"t":"msg", "at":now_iso(), "from":speaker.me, "to":to, "text":text, "id":id, "kind":kind});
         if let Some(question_id) = reply_to { event["replyTo"] = json!(question_id); }
         append_value(file, &event)?;
         Ok(id)
@@ -235,6 +249,7 @@ impl Received {
     pub fn line(&self) -> String {
         let reply = self.reply_to.as_ref().map(|id| format!(", 답변 대상: {id}")).unwrap_or_default();
         format!("[{} → {}] {} (id: {}, {}, {}{})", self.from, self.to, self.text.replace("\r\n", " ⏎ ").replace('\n', " ⏎ "), self.id, self.kind, self.state, reply)
+            .chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect()
     }
 }
 

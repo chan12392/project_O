@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
-use super::stream::{limit_from_text, num, short, short_value};
+use super::stream::{error_text, limit_from_text, num, short, short_value};
 use super::{list_command, opt, strings, LaunchSpec, LeadTurn, ModelChoice, Official, Provider, ReadLine, TeamChannel};
-use crate::agents::clean::LoginState;
+use crate::agents::LoginState;
 use crate::agents::catalog::connection;
 use crate::run::events::StreamSignal;
 use crate::run::plan::{Card, Plan, ProviderId};
@@ -27,14 +27,70 @@ use crate::usage::UsageWindow;
 
 pub struct Codex;
 
+/// A project config that cannot be admitted before a normal run. Only the three inert
+/// collaboration/subagent booleans below are allowed; the selected profile owns user config.
+pub fn project_config(cwd: &Path) -> Option<std::path::PathBuf> {
+    let user_home = crate::run::store::user_home();
+    for dir in cwd.ancestors() {
+        if dir == user_home { break; }
+        let folder = dir.join(".codex");
+        if let Ok(meta) = fs::symlink_metadata(&folder) {
+            let linked = meta.file_type().is_symlink();
+            #[cfg(windows)]
+            let linked = { use std::os::windows::fs::MetadataExt; linked || meta.file_attributes() & 0x400 != 0 };
+            if linked || !meta.is_dir() { return Some(folder); }
+        }
+        let path = dir.join(".codex/config.toml");
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {},
+            _ if !harmless_project_config(&path) => return Some(path),
+            _ => {},
+        }
+        if fs::symlink_metadata(dir.join(".git")).is_ok() { break; }
+    }
+    None
+}
+
+fn harmless_project_config(path: &Path) -> bool {
+    let Ok(file) = crate::run::workspaces::open_plain(path) else { return false };
+    let mut text = String::new();
+    if file.take(16_385).read_to_string(&mut text).is_err() || text.len() > 16_384 { return false; }
+    let mut section = "";
+    let mut seen = std::collections::HashSet::new();
+    for line in text.lines().map(|line| line.split('#').next().unwrap_or_default().trim()).filter(|line| !line.is_empty()) {
+        if ["[agents]", "[features]"].contains(&line) {
+            if !seen.insert((line, "")) { return false; }
+            section = line;
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { return false };
+        let key = key.trim();
+        if !matches!((section, key), ("", "include_collaboration_mode_instructions") | ("[agents]", "enabled") | ("[features]", "multi_agent"))
+            || !["true", "false"].contains(&value.trim()) || !seen.insert((section, key)) { return false; }
+    }
+    true
+}
+
+/// Codex's subagents (`codex features list`: `multi_agent`, stable, off by default). Spawned
+/// agents keep the card's sandbox and approval settings (ADR-0037).
+const SUBAGENTS: [&str; 2] = ["--enable", "multi_agent"];
+
 impl Provider for Codex {
-    /// The sandbox runs shell commands itself; the run folder is added so `o msg` can append.
-    /// O never marks a project trusted (#35): Codex then skips the project's `.codex/` layers
-    /// (config, MCP servers, hooks), and `--skip-git-repo-check` lets it run outside a Git repository.
-    fn launch(&self, card: &Card, plan: &Plan, team: &TeamChannel, prompt: String, env: BTreeMap<String, String>) -> LaunchSpec {
+    /// The sandbox runs shell commands itself. Of the run folder it may write only the card's
+    /// mailbox, where `o msg` leaves requests the runner answers (`run::msg_relay`, ADR-0043): the
+    /// run's events, plan and the other cards' files are not the card's to change.
+    /// O never marks a project trusted (#35), and `--skip-git-repo-check` lets Codex run outside a
+    /// Git repository. Inside one, Codex records the repository as trusted itself on the first
+    /// card and loads its `.codex/` layers from then on. The runner now checks project settings
+    /// against the narrow allowlist and disables hooks (ADR-0046); this preflight is not OS isolation.
+    fn launch(&self, card: &Card, plan: &Plan, team: &TeamChannel, prompt: String, mut env: BTreeMap<String, String>) -> LaunchSpec {
         let spec = connection("codex").headless;
         let mut args = strings(spec.fixed);
-        args.extend(strings(&["-C", &plan.project, "--add-dir", team.run_dir, "--skip-git-repo-check"]));
+        let mailbox = crate::run::msg_relay::mailbox(team.run_dir, &card.id).to_string_lossy().into_owned();
+        args.extend(strings(&["-C", &plan.project, "--add-dir", &mailbox, "--skip-git-repo-check"]));
+        args.extend(strings(&["--disable", "hooks"]));
+        env.insert(crate::run::msg_relay::DIR_ENV.into(), mailbox);
+        args.extend(strings(&SUBAGENTS));
         args.extend(opt(spec.model_flag, card.model.as_deref()));
         let effort = card.effort.as_deref().filter(|e| !e.is_empty()).map(|e| format!("model_reasoning_effort={e}"));
         args.extend(opt("-c", effort.as_deref()));
@@ -44,6 +100,10 @@ impl Provider for Codex {
 
     fn tool_note(&self) -> Option<String> {
         None
+    }
+
+    fn subagent_tool(&self) -> Option<&'static str> {
+        Some("서브에이전트 도구")
     }
 
     fn searches_context(&self) -> bool {
@@ -85,6 +145,7 @@ impl Provider for Codex {
     fn yolo_launch(&self, card: &Card, plan: &Plan, _team: &TeamChannel, prompt: String, env: BTreeMap<String, String>) -> Option<LaunchSpec> {
         let mut args = strings(&["exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "-C", &plan.project]);
         args.push("--skip-git-repo-check".into());
+        args.extend(strings(&SUBAGENTS));
         args.extend(opt("-m", card.model.as_deref()));
         let effort = card.effort.as_deref().filter(|e| !e.is_empty()).map(|e| format!("model_reasoning_effort={e}"));
         args.extend(opt("-c", effort.as_deref()));
@@ -119,34 +180,12 @@ impl Provider for Codex {
         let said = format!("{stdout}\n{stderr}");
         let state = |logged_in: bool, detail: &str| Some(LoginState { logged_in: Some(logged_in), detail: detail.to_string() });
         if said.contains("Not logged in") {
-            return state(false, "로그인 안 됨 — o agents login codex");
+            return state(false, "로그인 안 됨 — o agents open-login codex");
         }
         if success && said.contains("Logged in") {
             return state(true, "로그인됨");
         }
         None
-    }
-
-    fn clean_env(&self, home: &Path) -> (&'static str, String) {
-        ("CODEX_HOME", home.join(".codex").to_string_lossy().into_owned())
-    }
-
-    /// Codex needs its CODEX_HOME folder to exist.
-    fn prepare_profile(&self, home: &Path, _real_home: &Path) -> io::Result<()> {
-        fs::create_dir_all(home.join(".codex"))
-    }
-
-    fn inspect_profile(&self, home: &Path, flag: &mut dyn FnMut(bool, String)) {
-        let dir = home.join(".codex");
-        let config = fs::read_to_string(dir.join("config.toml")).unwrap_or_default();
-        flag(HOOK_OR_MCP.is_match(&config), "config.toml에 hooks 또는 mcp_servers가 있음".into());
-        for name in ["hooks.json", "AGENTS.md", "AGENTS.override.md"] {
-            flag(dir.join(name).exists(), format!("{}가 있음", dir.join(name).to_string_lossy()));
-        }
-        let skills: Vec<String> = fs::read_dir(dir.join("skills"))
-            .map(|entries| entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != ".system").collect())
-            .unwrap_or_default();
-        flag(!skills.is_empty(), format!("skills에 내장(.system) 밖 스킬이 있음: {}", skills.join(", ")));
     }
 
     fn usage_windows(&self) -> Option<Result<Vec<UsageWindow>, String>> {
@@ -220,25 +259,28 @@ static PROBED: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(|| Mutex::
 /// app-server subcommand's help: once per CLI command line per process, no shell, no window,
 /// no stdin, within `PROBE_TIMEOUT`. A CLI without the subcommand reads `app-server` as a
 /// prompt and prints the top-level help, so success alone is not enough. A failed or slow
-/// probe counts as no app-server: the lead then uses the read-only `exec` launch.
+/// probe counts as no app-server: the lead then uses the read-only `exec` launch. Only an
+/// answer is remembered: a probe that could not start or ran out of time is asked again, so
+/// one slow start does not leave the lead without its approval path until the app restarts.
 pub fn supports_app_server(mut command: Command) -> bool {
     let key = format!("{:?} {:?}", command.get_program(), command.get_args().collect::<Vec<_>>());
     let mut probed = PROBED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(known) = probed.get(&key) {
         return *known;
     }
-    let supported = matches!(capture(&mut command, PROBE_TIMEOUT),
+    let answer = capture(&mut command, PROBE_TIMEOUT);
+    let supported = matches!(&answer,
         Ok((status, stdout, _)) if status.success() && stdout.lines().any(|line| line.contains("Usage:") && line.contains("app-server")));
-    probed.insert(key, supported);
+    if supported || answer.is_ok_and(|(status, ..)| status.code().is_some()) {
+        probed.insert(key, supported);
+    }
     supported
 }
 
-static HOOK_OR_MCP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*(?:\[\[?\s*)?(?:mcp_servers|hooks)\b").unwrap());
-
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// A short-lived, read-only app-server answers account/rateLimits/read (no model turn).
-fn app_server_windows() -> Result<Vec<UsageWindow>, String> {
+/// The usage probe's command: the person's own Codex login and setup.
+fn usage_command() -> Result<Command, String> {
     let cli = resolve_cli("codex").ok_or("codex CLI를 찾지 못했습니다")?;
     let mut command = Command::new(&cli.command);
     command
@@ -247,6 +289,12 @@ fn app_server_windows() -> Result<Vec<UsageWindow>, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    Ok(command)
+}
+
+/// A short-lived, read-only app-server answers account/rateLimits/read (no model turn).
+fn app_server_windows() -> Result<Vec<UsageWindow>, String> {
+    let mut command = usage_command()?;
     let mut probe = Contained::spawn(&mut command).map_err(|e| e.to_string())?;
     let mut stdin = probe.child.stdin.take().ok_or("codex app-server stdin")?;
     let stdout = probe.child.stdout.take().ok_or("codex app-server stdout")?;
@@ -274,7 +322,10 @@ fn app_server_windows() -> Result<Vec<UsageWindow>, String> {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let left = deadline.checked_duration_since(Instant::now()).ok_or_else(timeout)?;
-        let line = rx.recv_timeout(left).map_err(|_| timeout())?;
+        let line = rx.recv_timeout(left).map_err(|e| match e {
+            mpsc::RecvTimeoutError::Timeout => timeout(),
+            mpsc::RecvTimeoutError::Disconnected => "codex app-server가 답하기 전에 끝났습니다 (로그인 상태와 Codex 버전을 확인하세요)".to_string(),
+        })?;
         let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
         match message.get("id").and_then(Value::as_f64) {
             Some(1.0) => {
@@ -363,16 +414,30 @@ fn read_stream(data: &Map<String, Value>) -> Vec<StreamSignal> {
                 }
             }
             Some("command_execution") => {
-                if item.get("status").and_then(Value::as_str) == Some("declined") {
-                    return tool("권한", "명령 실행 요청이 거절됐습니다".into());
+                let command = short(&unwrap_shell(&coalesce([item.get("command")]).map(js_string).unwrap_or_default()));
+                let status = item.get("status").and_then(Value::as_str);
+                if status == Some("declined") {
+                    // The log line names the command: no "shell" line was written for it.
+                    let mut out = tool("권한", short(&format!("명령 실행 요청이 거절됐습니다: {command}")));
+                    out.push(StreamSignal::ToolError { name: "shell".into(), summary: command, error: "명령 실행 요청이 거절됐습니다".into() });
+                    return out;
                 }
-                let command = coalesce([item.get("command")]).map(js_string).unwrap_or_default();
-                return tool("shell", short(&unwrap_shell(&command)));
+                let mut out = tool("shell", command.clone());
+                let code = item.get("exit_code").and_then(Value::as_i64);
+                if status == Some("failed") || code.is_some_and(|c| c != 0) {
+                    let said = item.get("aggregated_output").and_then(Value::as_str).unwrap_or_default();
+                    // The end of the output is where a command says what went wrong.
+                    let tail: Vec<&str> = said.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+                    let tail = tail[tail.len().saturating_sub(4)..].join(" / ");
+                    // Code 1 with nothing said is an answer, not a failure: a search that found
+                    // nothing, a test that is false (rg, grep, findstr, `test -f`, `git diff --quiet`).
+                    if tail.is_empty() && code == Some(1) { return out; }
+                    let exit = code.map_or_else(|| "실패".to_string(), |c| format!("종료 코드 {c}"));
+                    out.push(StreamSignal::ToolError { name: "shell".into(), summary: command, error: error_text(&if tail.is_empty() { exit } else { format!("{exit}: {tail}") }) });
+                }
+                return out;
             }
             Some("file_change") => {
-                if item.get("status").and_then(Value::as_str) == Some("declined") {
-                    return tool("권한", "파일 변경 요청이 거절됐습니다".into());
-                }
                 // File names only: full Windows paths of two files already overflow the summary's length.
                 let changes: Vec<Value> = item
                     .get("changes")
@@ -396,9 +461,35 @@ fn read_stream(data: &Map<String, Value>) -> Vec<StreamSignal> {
                             .collect()
                     })
                     .unwrap_or_default();
-                return tool("edit", short(&Value::Array(changes).to_string()));
+                let summary = short(&Value::Array(changes).to_string());
+                return match item.get("status").and_then(Value::as_str) {
+                    Some("declined") => vec![
+                        StreamSignal::Tool { name: "권한".into(), summary: "파일 변경 요청이 거절됐습니다".into() },
+                        StreamSignal::ToolError { name: "edit".into(), summary, error: "파일 변경 요청이 거절됐습니다".into() },
+                    ],
+                    // A patch that did not apply is still shown as the edit it tried.
+                    Some("failed") => vec![
+                        StreamSignal::Tool { name: "edit".into(), summary: summary.clone() },
+                        StreamSignal::ToolError { name: "edit".into(), summary, error: "파일 변경이 적용되지 않았습니다".into() },
+                    ],
+                    _ => tool("edit", summary),
+                };
+            }
+            Some("mcp_tool_call") => {
+                let part = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
+                let name = [part("server"), part("tool")].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(".");
+                if name.is_empty() { return Vec::new(); }
+                let plain = |value: &Value| value.as_str().map_or_else(|| value.to_string(), str::to_string);
+                let summary = item.get("arguments").filter(|a| !a.is_null()).map(|a| short(&plain(a))).unwrap_or_default();
+                let mut out = tool(&name, summary.clone());
+                if item.get("status").and_then(Value::as_str) == Some("failed") {
+                    let said = item.get("error").filter(|e| !e.is_null()).map(|e| plain(e.get("message").unwrap_or(e))).unwrap_or_default();
+                    out.push(StreamSignal::ToolError { name, summary, error: error_text(&said) });
+                }
+                return out;
             }
             Some("web_search") => return tool("web_search", short_value(item.get("query"))),
+            Some(kind) if kind.contains("tool") => return tool(kind, "작업 재시도 전 결과 확인이 필요한 도구".into()),
             // item.type === "error" items are config warnings; the turn still runs.
             _ => {}
         }
@@ -425,7 +516,12 @@ fn read_stream(data: &Map<String, Value>) -> Vec<StreamSignal> {
             None => data.get("message"),
         };
         let text = coalesce([source]).map(js_string).unwrap_or_default().trim().to_string();
-        let mut out = limit_from_text(&text, false);
+        // Codex reports each reconnect attempt as an "error" and the turn goes on; the 429 such a
+        // notice may quote is not a usage limit, and must not rest the service for other cards.
+        let mut out = if kind == Some("error") && RETRY_NOTICE.is_match(&text) { Vec::new() } else { limit_from_text(&text, false) };
+        if data.get("error").and_then(|e| e.get("type").or_else(|| e.get("code"))).and_then(Value::as_str) == Some("usage_limit_reached") && !out.iter().any(|s| matches!(s, StreamSignal::SubscriptionLimit { .. })) {
+            out.push(StreamSignal::SubscriptionLimit { until: String::new() });
+        }
         out.push(StreamSignal::Final { ok: false, text });
         return out;
     }
@@ -433,9 +529,15 @@ fn read_stream(data: &Map<String, Value>) -> Vec<StreamSignal> {
 }
 
 static SHELL_WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
-    let shell = r"(?:pwsh|powershell|bash|sh|cmd|zsh)(?:\.exe)?";
-    Regex::new(&format!(r#"(?is)^\s*(?:"[^"]*?{shell}"|\S*?{shell})\s+(?:-NoProfile\s+)?(?:-Command|-lc|-c|/c)\s+(.+)$"#)).unwrap()
+    // The shell is the program itself, not the end of another program's name ("publish -c release").
+    let shell = r"(?:[^\s\x22']*[\\/])?(?:pwsh|powershell|bash|sh|cmd|zsh)(?:\.exe)?";
+    let quoted = r"(?:[^\x22']*[\\/])?(?:pwsh|powershell|bash|sh|cmd|zsh)(?:\.exe)?";
+    let flags = r"(?:-(?:NoProfile|NoLogo|NonInteractive|ExecutionPolicy\s+\S+)\s+)*";
+    Regex::new(&format!(r#"(?is)^\s*(?:"{quoted}"|'{quoted}'|{shell})\s+{flags}(?:-Command|-lc|-c|/c)\s+(.+)$"#)).unwrap()
 });
+
+/// A reconnect notice: "Reconnecting... 2/5", "stream error: …; retrying 1/5 in 200ms".
+static RETRY_NOTICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\breconnecting\b|\bretrying\b").unwrap());
 
 /// Codex reports commands wrapped in their shell (`"C:\…\pwsh.exe" -Command "…"`);
 /// people want the command itself.
@@ -443,7 +545,10 @@ pub fn unwrap_shell(command: &str) -> String {
     let Some(found) = SHELL_WRAPPER.captures(command) else { return command.to_string() };
     let inner = found[1].trim();
     let quoted = inner.len() >= 2 && ((inner.starts_with('"') && inner.ends_with('"')) || (inner.starts_with('\'') && inner.ends_with('\'')));
-    if quoted { inner[1..inner.len() - 1].to_string() } else { inner.to_string() }
+    if !quoted { return inner.to_string(); }
+    let body = &inner[1..inner.len() - 1];
+    // Inside double quotes the command's own quotes arrive escaped; the same command reads the same from any shell.
+    if inner.starts_with('"') { body.replace("\\\"", "\"") } else { body.to_string() }
 }
 
 #[cfg(test)]

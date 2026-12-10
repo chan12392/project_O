@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 
 import { LEAD_VIEW, leadItems, leadTabOf, leadTabsOf, leadView, type LeadModel, type LeadProvider } from "../../../src/core/lead.ts";
 import { createPoll } from "../../../src/core/poll.ts";
+import { errorText } from "../lib/format.ts";
 import type { Backend, LeadDispatched } from "../platform/backend/index.ts";
+import { lastProject } from "./settings.ts";
 
 const POLL_MS = 2_000;
 const HIDDEN_POLL_MS = 15_000;
@@ -13,7 +15,6 @@ export interface SendInput {
   effort?: string;
   text: string;
   attachments: string[];
-  clean: boolean;
 }
 
 /**
@@ -27,6 +28,7 @@ export interface SendInput {
 export function useLead(api: Backend, project: string | undefined, thread: string | undefined, enabled: boolean) {
   const [view, dispatchView] = useReducer(leadView, LEAD_VIEW);
   const [sending, setSending] = useState(false);
+  const [yolo, setYolo] = useState<boolean>();
   const seq = useRef(0);
   const busyPoll = useRef(false);
   const noteWrite = useRef<Promise<void> | null>(null);
@@ -37,9 +39,11 @@ export function useLead(api: Backend, project: string | undefined, thread: strin
     const askedThread = thread;
     const mine = ++seq.current;
     try {
-      dispatchView({ type: "answer", project: asked, thread: askedThread, seq: mine, show: await api.leadShow(asked, askedThread) });
+      const [show, mode] = await Promise.all([api.leadShow(asked, askedThread), api.yolo().then((report) => report.enabled, () => undefined)]);
+      if (mine === seq.current) setYolo(mode);
+      dispatchView({ type: "answer", project: asked, thread: askedThread, seq: mine, show });
     } catch (e) {
-      dispatchView({ type: "failed", project: asked, thread: askedThread, seq: mine, error: e instanceof Error ? e.message : String(e) });
+      dispatchView({ type: "failed", project: asked, thread: askedThread, seq: mine, error: errorText(e) });
     }
   }, [api, project, thread, enabled]);
 
@@ -78,12 +82,16 @@ export function useLead(api: Backend, project: string | undefined, thread: strin
   const send = useCallback(
     async (input: SendInput) => {
       if (!project) throw new Error("프로젝트 폴더를 먼저 정하세요");
+      // The tab this message was written in, fixed before any wait: switching tabs while a note
+      // is still being saved must not carry it to the other tab (#87). A tab closed meanwhile
+      // is refused by the core, and the composer gives the draft back.
+      const thread = selectedRef.current;
       setSending(true);
       // The message is on record before the lead starts: show it (and the busy lead) right away.
       const early = window.setTimeout(() => void refresh(), 400);
       try {
         if (noteWrite.current) await noteWrite.current;
-        await api.leadSend({ project, thread: selectedRef.current, ...input });
+        await api.leadSend({ project, thread, ...input });
       } finally {
         window.clearTimeout(early);
         setSending(false);
@@ -134,15 +142,24 @@ export function useLead(api: Backend, project: string | undefined, thread: strin
   }, [api, refresh]);
 
   const dispatch = useCallback(
-    async (planId: string, clean: boolean): Promise<LeadDispatched> => {
+    async (planId: string, yolo: boolean, expectedPlan: unknown): Promise<LeadDispatched> => {
       try {
-        return await api.leadDispatch(planId, clean);
+        return await api.leadDispatch(planId, yolo, expectedPlan);
       } finally {
         await refresh();
       }
     },
     [api, refresh],
   );
+
+  /** Sends the overall lead's proposed requests on to the project leads (ADR-0036). */
+  const forward = useCallback(async (proposalId: string) => {
+    try {
+      await api.leadForward(proposalId);
+    } finally {
+      await refresh();
+    }
+  }, [api, refresh]);
 
   return {
     loaded: show !== undefined,
@@ -157,6 +174,7 @@ export function useLead(api: Backend, project: string | undefined, thread: strin
     selected,
     busy: sending || Boolean(shown?.busy),
     sending,
+    yolo,
     /** Read the thread again now ("다시 시도"). */
     refresh,
     send,
@@ -167,6 +185,7 @@ export function useLead(api: Backend, project: string | undefined, thread: strin
     close,
     makeWriter,
     dispatch,
+    forward,
     changeNote: async (threadId: string, change: import("../../../src/core/lead.ts").DesignNoteChange) => {
       const write = api.leadNote(threadId, change);
       noteWrite.current = write;
@@ -180,22 +199,26 @@ export function useLead(api: Backend, project: string | undefined, thread: strin
  * The models a lead of this agent may name (`o lead models`, cached by the shell). `failed`
  * says why there is no list (the CLI could not list them); the pickers then offer typing an id.
  */
-export function useLeadModels(api: Backend, provider: LeadProvider | undefined) {
-  const [state, setState] = useState<{ provider?: LeadProvider; models: LeadModel[]; failed?: string }>({ models: [] });
+export function useLeadModels(api: Backend, provider: LeadProvider | undefined, project = lastProject()) {
+  const [state, setState] = useState<{ provider?: LeadProvider; project?: string; models: LeadModel[]; failed?: string; stale?: boolean; checkedAt?: string | null }>({ models: [] });
   useEffect(() => {
     if (!provider) return;
     let current = true;
-    api.leadModels(provider).then(
-      (r) => current && setState({ provider, models: r.models }),
-      (e) => current && setState({ provider, models: [], failed: e instanceof Error ? e.message : String(e) }),
+    const load = () => api.leadModels(provider, { project }).then(
+      (r) => current && setState({ provider, project, models: r.models, stale: r.stale, checkedAt: r.checkedAt, failed: r.error ?? undefined }),
+      (e) => current && setState((previous) => ({ provider, project, models: previous.provider === provider && previous.project === project ? previous.models : [], checkedAt: previous.provider === provider && previous.project === project ? previous.checkedAt : undefined, stale: true, failed: errorText(e) })),
     );
+    void load();
+    const active = () => { if (!document.hidden) void load(); };
+    document.addEventListener("visibilitychange", active);
     return () => {
       current = false;
+      document.removeEventListener("visibilitychange", active);
     };
-  }, [api, provider]);
+  }, [api, provider, project]);
   // Until this agent's answer arrives, the last agent's list does not show under it.
-  const ready = state.provider === provider;
-  return { loading: Boolean(provider) && !ready, models: ready ? state.models : [], failed: ready ? state.failed : undefined };
+  const ready = state.provider === provider && state.project === project;
+  return { loading: Boolean(provider) && !ready, models: ready ? state.models : [], failed: ready ? state.failed : undefined, stale: ready ? state.stale : undefined, checkedAt: ready ? state.checkedAt : undefined };
 }
 
 /** Folders compare as O compares them: any slash, no trailing one, any case on Windows. */

@@ -1,4 +1,4 @@
-//! `o usage [--cached] [--json]`: subscription windows from each CLI's usage probe.
+//! `o usage [--cached] [--json]`: subscription windows from each CLI's usage probe (the person's own CLI sign-in).
 
 use std::path::Path;
 
@@ -9,11 +9,21 @@ use super::{fail, Command};
 
 pub const USAGE: Command = Command {
     name: "usage",
-    usage: "  o usage [--json]           Codex·Antigravity 구독 한도를 각 CLI로 조회해 usage.json에 저장
+    usage: "  o usage [--json]          Codex·Antigravity 구독 한도를 각 CLI(평소 로그인)로 조회해 usage.json에 저장
   o usage --cached [--json]  조회하지 않고 저장된 usage.json만 출력",
     run: |home, args| {
-        let has = |flag: &str| args.iter().any(|a| a == flag);
-        usage(home, has("--json"), has("--cached"))
+        if let Err(error) = o_core::run::mode::reject_removed(args) {
+            return fail(&error);
+        }
+        let (mut as_json, mut cached) = (false, false);
+        for arg in args {
+            match arg.as_str() {
+                "--json" => as_json = true,
+                "--cached" => cached = true,
+                other => return fail(&format!("알 수 없는 인자: {other}")),
+            }
+        }
+        usage(home, as_json, cached)
     },
 };
 

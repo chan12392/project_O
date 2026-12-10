@@ -24,7 +24,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::run::events::{CardStatus, OEvent};
-use crate::run::mode::{take_flags, Profile, RunMode};
+use crate::run::mode::{take_flags, RunMode};
 use crate::sys::js::{js_head, js_len, now_iso};
 use crate::run::plan::ProviderId;
 use crate::policy::LIMITS;
@@ -65,7 +65,7 @@ pub struct ReviewArgs {
     pub provider: Option<ProviderId>,
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// project_O 프로필 사용 (ADR-0013): the profile. The review card never gets shared context either way.
+    /// The run mode (ADR-0013). The review card never gets shared context either way.
     pub mode: RunMode,
     pub post: bool,
     /// Fetch and build the plan, print its size and provider, run nothing.
@@ -198,7 +198,8 @@ pub fn local_tree(cwd: &Path, head_oid: &str) -> LocalTree {
     if local_head(cwd).as_deref() != Some(head_oid) {
         return LocalTree::Other;
     }
-    match git_output(cwd, &["status", "--porcelain", "--untracked-files=normal"]) {
+    // `core.fsmonitor` may name a program in the project's own git config; a status must not run it.
+    match git_output(cwd, &["-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=normal"]) {
         Some(status) if status.is_empty() => LocalTree::Head,
         Some(_) => LocalTree::Dirty,
         None => LocalTree::Other,
@@ -498,11 +499,13 @@ pub fn build_plan(project: &str, number: u64, task: &str, provider: ProviderId, 
 }
 
 /// Saves a checked review plan as a new run. The review card gets the PR and nothing else:
-/// no earlier work of the project goes into its prompt (shared context is off, ADR-0005),
-/// whatever the profile is (ADR-0013).
-pub fn create_run(home: &Path, run_id: &str, plan: &crate::run::plan::Plan, mode: RunMode) -> std::io::Result<()> {
+/// no earlier work of the project goes into its prompt (shared context is off, ADR-0005).
+pub fn create_run(home: &Path, run_id: &str, plan: &crate::run::plan::Plan, mode: RunMode) -> std::io::Result<crate::run::input::RunInput> {
+    let mode = RunMode { context: false, ..mode };
+    let input = crate::run::input::RunInput::new(home, run_id, plan, mode, false, false);
     crate::run::store::create_run(home, run_id, plan)?;
-    crate::run::store::mark_mode(home, run_id, &RunMode { context: false, ..mode })
+    crate::run::store::mark_mode(home, run_id, &mode)?;
+    Ok(input)
 }
 
 /// The comment text: who wrote it and that it decides nothing, then the review.
@@ -596,7 +599,7 @@ pub fn finish(home: &Path, run_id: &str, selector: &str, number: u64, head: Opti
 
 /// `o review <pr> --post --detach` in the project folder: what the app's
 /// "에이전트 검토 요청" runs.
-/// project_O 프로필 사용 (Settings, ADR-0013) goes along as `--profile project-o|own`.
-pub fn request_args(selector: &str, profile: Profile) -> Vec<String> {
-    strings(&["review", selector, "--post", "--detach", "--profile", profile.as_str()])
+/// The review runs each CLI with the person's own setup (ADR-0052).
+pub fn request_args(selector: &str) -> Vec<String> {
+    strings(&["review", selector, "--post", "--detach"])
 }

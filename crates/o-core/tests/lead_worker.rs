@@ -324,7 +324,7 @@ fn runner_wakes_lead_while_card_waits() {
         if spec.env.contains_key("O_CARD_ID") { command.env("O_TEST_CARD_HOME", &fake_home); }
         Ok(command)
     });
-    let status = runner::run_plan(&home, "20260101-000000-abcd", &plan, None, spawner).unwrap();
+    let status = runner::run_plan(&home, "20260101-000000-abcd", &plan, spawner).unwrap();
     // Where descendant exit cannot be proven the runner warns and releases (ADR-0025), so the
     // card ends as its CLI reported on every OS.
     assert_eq!(status, CardStatus::Done);

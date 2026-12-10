@@ -17,7 +17,6 @@ export interface About {
   /** The desktop app only: the O CLI it ships, versioned apart from the app. */
   cliVersion?: string;
   home: string;
-  agentsHome: string;
   commit: string;
   builtAt: string;
 }

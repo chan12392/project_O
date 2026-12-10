@@ -2,8 +2,7 @@
 //! sees its main thread and subagents in the office and on the boards.
 //!
 //! Read-only. Only transcript files are opened, and only these, under each
-//! Claude config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`, plus the clean
-//! profile O keeps):
+//! Claude config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`):
 //!
 //! ```text
 //! <config>/projects/<folder>/<session>.jsonl                          the main thread
@@ -33,7 +32,6 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::agents::clean;
 use crate::run::events::{CardInfo, CardStatus, OEvent};
 use crate::run::index::RunQuery;
 use crate::sys::js::parse_time;
@@ -62,22 +60,18 @@ const META_MAX_BYTES: u64 = 64 * 1024;
 const CACHE_VERSION: u32 = 1;
 
 /// The Claude config folders whose transcripts are read: `CLAUDE_CONFIG_DIR`
-/// (else `~/.claude`), and the clean profile `o agents` keeps.
+/// (else `~/.claude`). The project_O profile was removed (ADR-0052).
 pub fn default_roots() -> Vec<PathBuf> {
     let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => user_home().join(".claude"),
     };
-    vec![config, clean::profile_home(&clean::default_root(), ProviderId::Claude).join(".claude")]
+    vec![config]
 }
 
 /// Where the read offsets and folds are kept between polls.
 pub fn cache_path(home: &Path) -> PathBuf {
     home.join("sessions-cache.json")
-}
-
-pub fn is_session_run(run_id: &str) -> bool {
-    run_id.starts_with(SESSION_PREFIX)
 }
 
 // ---------------------------------------------------------------------------
@@ -805,6 +799,7 @@ impl Session {
 fn at_of(event: &OEvent) -> &str {
     match event {
         OEvent::RunStart { at, .. }
+        | OEvent::RunBranch { at, .. }
         | OEvent::RunFollowup { at, .. }
         | OEvent::CardQueued { at, .. }
         | OEvent::CardStart { at, .. }
@@ -812,6 +807,7 @@ fn at_of(event: &OEvent) -> &str {
         | OEvent::CardInput { at, .. }
         | OEvent::CardMessage { at, .. }
         | OEvent::CardTool { at, .. }
+        | OEvent::CardToolError { at, .. }
         | OEvent::CardLimit { at, .. }
         | OEvent::CardEnd { at, .. }
         | OEvent::Msg { at, .. }
@@ -824,7 +820,9 @@ fn at_of(event: &OEvent) -> &str {
         | OEvent::CardGuides { at, .. }
         | OEvent::RunContext { at, .. }
         | OEvent::RunBlocked { at, .. }
-        | OEvent::RunMode { at, .. } => at,
+        | OEvent::RunMode { at, .. }
+        | OEvent::CardUsageSettled { at, .. }
+        | OEvent::CardFallback { at, .. } => at,
     }
 }
 
@@ -895,24 +893,13 @@ pub fn with_sessions(runs: Vec<RunRecord>, sessions: Vec<RunRecord>) -> Vec<RunR
     newest_first(all)
 }
 
-/// Folder paths as the run index compares them: `/` slashes, no trailing one, any case on Windows.
-fn same_folder(a: &str, b: &str) -> bool {
-    let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_string();
-    let (a, b) = (norm(a), norm(b));
-    if cfg!(windows) {
-        a.eq_ignore_ascii_case(&b)
-    } else {
-        a == b
-    }
-}
-
 /// [`with_sessions`] under the same `--project` and `--limit` as the O runs: sessions of
 /// other projects are left out, and the merged list is cut to the limit.
 pub fn with_sessions_for(runs: Vec<RunRecord>, sessions: Vec<RunRecord>, query: &RunQuery) -> Vec<RunRecord> {
     let sessions = match query.project {
         Some(project) => sessions
             .into_iter()
-            .filter(|s| s.events.first().and_then(|e| e.get("project")).and_then(Value::as_str).is_some_and(|p| same_folder(p, project)))
+            .filter(|s| s.events.first().and_then(|e| e.get("project")).and_then(Value::as_str).is_some_and(|p| crate::projects::same(p, project)))
             .collect(),
         None => sessions,
     };

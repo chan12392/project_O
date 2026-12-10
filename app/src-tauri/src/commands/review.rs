@@ -7,7 +7,6 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use o_core::review;
-use o_core::run::mode::Profile;
 use o_core::sys::proc;
 
 use super::{blocking, o_binary};
@@ -30,12 +29,12 @@ const REVIEW_TIMEOUT: Duration = Duration::from_secs(120);
 /// does. `o` reads the PR with gh, checks the review plan like any dispatch and starts it
 /// in the background; the review is posted as a PR comment, never an approval or a merge.
 #[tauri::command]
-pub async fn review(project: String, pr: String, clean: bool) -> Result<serde_json::Value, String> {
+pub async fn review(project: String, pr: String) -> Result<serde_json::Value, String> {
     review_request(&project, &pr)?;
     blocking(move || {
         let o = o_binary().ok_or("o CLI를 찾지 못했습니다 (cargo install --path crates/o-cli)")?;
         let mut command = Command::new(o);
-        command.args(review::request_args(&pr, Profile::of_clean(clean))).current_dir(&project);
+        command.args(review::request_args(&pr)).current_dir(&project);
         let stdout = finish(command, REVIEW_TIMEOUT)?;
         serde_json::from_slice(stdout.as_bytes()).map_err(|e| format!("o review 출력을 읽지 못했습니다: {e}"))
     })

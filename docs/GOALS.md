@@ -1,34 +1,34 @@
 # 제품 목표와 현재 상태
 
-> 2026-11-03: Antigravity 실행과 자동 조회는 공급자 정책에 따라 보류했다([ADR-0020](decisions/0020-antigravity-policy.md)). 아래 Antigravity 관련 실행 현황은 이전 기준의 기록이다.
+> 2026-11-11 갱신: Antigravity의 창 없는 실행·예약 실행·자동 조회는 공급자 정책에 따라 보류 상태를 유지한다([ADR-0020](decisions/0020-antigravity-policy.md)). 다만 [ADR-0042 §3](decisions/0042-terminal-agents.md)에 따라 총괄은 사람이 직접 쓰는 터미널로, 작업 에이전트는 기본 꺼짐 상태에서 사람이 약관 확인 후 `o agy --workers on --ack`로 켠 경우에만 터미널 카드로 실행한다.
 
-기준: 2026-11-02, `<개인>-goals`의 문서 작성 전 HEAD `77a69aa`.
-현재 상태는 이 기준 소스를 읽어 확인한 구현이며, 실사용 검증 완료를 뜻하지 않는다.
-병렬 작업은 담당 범위만 전달받았으므로 아래의 구현 현황과 구분한다.
+> 2026-12-10 ADR-0052: project_O 프로필(`--profile`·`--clean`, `o agents doctor|login|setup`)을 없앴다. 모든 실행은 각 CLI의 평소 설정을 쓰며, 아래의 깨끗한 프로필·Codex 샌드박스 점검 서술은 그 이전 기록이다([ADR-0052](decisions/0052-remove-project-o-profile.md)).
+
+기준: 2026-11-26, `origin/test_2` HEAD `291222b` (`Merge pull request #131 from chan12392/younchan-bundled-grafly`).
+현재 상태는 이 기준의 코드와 문서를 직접 읽어 확인한 구현 현황이며, 실제 유료 계정·설치 앱의 전 구간 실사용 검증 완료를 뜻하지 않는다. 작성 중 `test_2`에 더해진 PR #135(`882a74d`)는 테스트 코드와 테스트 임시 폴더 정리라 아래 내용에 영향이 없다.
 
 ## 중심 목표: 토큰 사용 최적화
 
-매번 다른 에이전트에게 일을 나누면 AGENTS·USER·MEMORY 등의 기본 컨텍스트가 다시 주입된다.
-깨끗한 에이전트와 세션 공유를 결합해, 각 작업에 필요한 컨텍스트만 읽히는 것이 중심 목표다.
-여섯 기능은 이 목표를 지원한다. 시각화는 낭비·정체를 찾고, NextUP은 재탐색을 줄이며,
-검토·예산·공유·분담은 같은 품질의 결과를 더 적은 토큰으로 얻도록 해야 한다.
-현재는 실행·관측·격리 기반이 있고, 필요한 문맥의 선택 주입과 절감 효과 측정은 남아 있다.
+매번 다른 에이전트에게 일을 나누면 `AGENTS`·`USER`·`MEMORY`·개인 스킬·훅·MCP 등의 기본 컨텍스트가 다시 주입된다.
+깨끗한 에이전트 프로필(`--profile project-o`, ADR-0052로 제거됨)과 프로젝트 세션 공유(`o context`, Dreaming Wiki·조정, 선택 스킬)를 결합해 각 작업에 필요한 컨텍스트만 읽히는 것이 중심 목표다.
+여섯 기능은 이 목표를 지원한다. 시각화는 낭비·정체를 찾고, NextUP은 재탐색을 줄이며, 검토·예산·공유·분담은 같은 품질의 결과를 더 적은 토큰으로 얻도록 돕는다.
+
+현재는 격리 프로필, FTS5 세션 공유 검색·주입, 선택 스킬·하네스·Wiki·반복 실패 조정, 하위 에이전트를 포함한 토큰 정산·비교 보고(`o tokens`)까지 구현돼 있다.
+다만 2026-11-09 1차 실측([token-benchmark.md](token-benchmark.md))은 새 복제본이라 세션 공유 주입이 0건이었고, 당시 Codex 깨끗한 프로필의 Windows 샌드박스 문제(이후 [ADR-0040](decisions/0040-codex-profile-sandbox-readiness.md)으로 보완) 때문에 "깨끗한 프로필 + 세션 공유"의 통제 A/B 본 측정과 성공 기준 합의는 아직 남아 있다. 상세 실행안은 [token-ab-plan.md](token-ab-plan.md)에 정리했다.
 
 ## 공통 기반과 판단 기준
 
 | 기반 | 현재 코드와 범위 |
 |---|---|
-| 계획·실행 | `crates/o-core/src/run/plan.rs`, `run/runner.rs`, `policy.rs`: 카드 검사, 공식 CLI 실행, 대기·중지·결과 기록 |
-| 기록·조회 | `crates/o-core/src/run/store.rs`, `index.rs`: 실행별 `events.jsonl` 원본과 SQLite `o.db` 증분 색인 |
-| 화면 상태 | `src/core/snapshot.ts`: 이벤트를 카드·대화·사용량으로 접음; CLI 상태 조회에는 Rust `crates/o-core/src/run/snapshot.rs` 사용 |
-| 앱 연결 | `app/src-tauri/src/commands/`는 `o-core` 호출, 개발 서버 `app/dev/liveRuns.ts`는 `o` 호출 |
-| 정책 | `crates/o-guard`의 훅·정적 검사와 `o-core/src/policy.rs`의 실행 검사가 담당 |
+| 계획·실행 | `crates/o-core/src/run/{plan,runner,workspaces,leases,input,followup,yolo}.rs`, `run/runner/{card,terminal_card}.rs`, `policy.rs`, `providers/`: 5개 프로바이더(Claude·Codex·Agy·OpenCode·Devin), 카드별 분리 작업 폴더·공용 빌드 캐시·자원 예약·죽은 실행기 정리([ADR-0039](decisions/0039-dead-runner-cleanup.md))·승인 입력 불변 전달([ADR-0049](decisions/0049-approved-execution-input.md)) |
+| 기록·조회 | `crates/o-core/src/run/{store,index}.rs`, `usage/accounting.rs`, `context/mod.rs`, `dream.rs`: 실행별 `events.jsonl` 원본과 상태 폴더에 하나인 사용량 저널 `usage-journal.jsonl`, SQLite `o.db`(실행 색인·`context_fts`·`usage_snapshots`·`dream_index`) |
+| 화면 상태 | `src/core/{snapshot,attention,events,lead,leadWork,limits,panes,plan,projects,usage}.ts` 순수 로직과 CLI 조회용 Rust `crates/o-core/src/run/snapshot.rs` |
+| 앱 연결 | `app/src-tauri/src/commands/`는 `o-core`를 직접 호출, 개발 서버 `app/dev/liveRuns.ts`는 `o`를 호출(사람 전용 agy 설정·터미널 제어 제외), 화면은 `app/src/platform/backend/` 계약 사용 |
+| 정책·가드 | `crates/o-guard/src/{rules,hook,scan}.rs`, `crates/o-core/src/policy.rs`, `sys/agent_job.rs`, `.github/workflows/{guard,branch-flow,merge-guard}.yml`과 5개 보호 브랜치 GitHub 규칙 집합([ADR-0031](decisions/0031-test1-approval-and-main-hotfix.md), [ADR-0038](decisions/0038-ci-release-gate-and-signing.md), [ADR-0043](decisions/0043-audit-2026-11-11-boundaries.md), [ADR-0046](decisions/0046-security-remediation.md)) |
 
-- [ADR-0001](decisions/0001-stack-tauri-rust-core.md): Tauri 2·Rust 코어·React 채택, A 승인·B 사후 확인 필요 상태다.
-- [ADR-0002](decisions/0002-security-hardening.md): 보안 경계 강화는 코드에 있으나 문서 상태는 제안, B 승인 대기다.
-- [ADR-0003](decisions/0003-team-flow-test1-test2.md): 대표 결정으로 두 단계 통합 흐름이 승인됐으며 B 체크는 비어 있다.
-- 새 공용 데이터 모델·프로바이더 연결·라우팅·최상위 화면·정책 변경은 [AGENTS.md](../AGENTS.md)의 ADR·승인 규칙을 따른다.
-- [DESIGN.md](DESIGN.md)는 설계 초안이다. 과거 TypeScript 경로·예정 사항은 현재 구현의 증거로 쓰지 않는다.
+- [ADR-0012](decisions/0012-remove-approval-waits.md)(2026-11-02)에 따라 기존 ADR의 별도 B 승인 대기는 해제됐다. 현재 공용 경계 결정은 `docs/decisions/`의 ADR-0001~0051에 기록돼 있다(0024·0048번 파일은 없고 0028번은 두 개다. 일부 초기 문서인 ADR-0002·0004·0005·0006은 헤더 표기가 `제안`으로 남아 있고, ADR-0018·0025·0026·0028 일부는 초안/부분 구현 상태다).
+- 새 공용 경계 변경(기술 스택, 공용 데이터 모델, 프로바이더 연결, 라우팅 단위, 화면 최상위 구조, `rules.rs`·`LIMITS` 완화)은 [AGENTS.md](../AGENTS.md)의 ADR 규칙을 따른다.
+- [DESIGN.md](DESIGN.md)는 초기 설계 초안이며 현재 구현의 증거로 쓰지 않는다. 모듈 지도는 [ARCHITECTURE.md](ARCHITECTURE.md)에 있다.
 
 ## 1. AI오피스
 
@@ -36,23 +36,23 @@
 
 현재 있는 것:
 
-- `crates/o-core/src/run/plan.rs`, `providers/`: Claude·Codex·Antigravity 카드를 같은 계획에 담거나 한 프로바이더만 사용할 수 있다.
-- `app/src/features/office/Office.tsx`: 선택한 실행의 총괄과 카드들을 캐릭터로 표시하고, 상태에 따라 책상·대기·휴식 위치를 바꾼다.
-- `app/src/features/work/WorkDashboard.tsx`: 프로젝트별 또는 전체 작업 흐름과 활동을 표시한다.
-- `app/src/features/chat/CardTranscript.tsx`, `TeamChat.tsx`: 카드 기록과 같은 실행 안의 팀 대화를 표시한다.
-- `app/src/data/useLiveRuns.ts`: Tauri/API에서 최근 실행 50개를 읽고 보이는 동안 2초 간격으로 갱신한다.
-- 같은 파일에서 브라우저 미리보기는 소스를 지정하지 않았고 실제 실행이 없으면 데모 기록으로 전환한다. 데스크톱 앱은 전환하지 않는다(ADR-0008). 데모 화면은 실제 작업의 증거가 아니다.
-- `crates/o-core/src/run/events.rs`에 `card.session`은 있지만 부모·자식 에이전트 관계 필드는 없다.
+- **5개 프로바이더 연결**: `crates/o-core/src/run/plan.rs`, `crates/o-core/src/providers/{mod,claude,codex,opencode,devin,agy}.rs`에 Claude·Codex·OpenCode·Devin·Antigravity(동의 후 터미널 카드)가 등록돼 있으며 단일·복수 프로바이더 계획을 모두 실행할 수 있다.
+- **사무실·대시보드·분할 화면 시각화**:
+  - `app/src/features/office/Office.tsx`: 선택한 실행의 총괄(또는 세션 메인 대화)과 카드(또는 서브에이전트)를 캐릭터로 표시하고 상태에 따라 책상·복도·휴게 공간으로 배치한다. 7장 이상이면 요약 줄(`CardSummary`)로 접어 표시한다.
+  - `app/src/features/work/{WorkDashboard,AgentPanes}.tsx`, `src/core/panes.ts`: 작업 흐름·활동·토큰 카드와 1·2·4칸 팀 분할 화면을 제공한다.
+  - `app/src/features/chat/{CardTranscript,TeamChat}.tsx`: 카드 기록과 실행 내 팀 대화를 표시한다.
+  - `app/src/features/sidebar/WorkspaceOptions.tsx`, `app/src/data/sidebarView.ts`: 프로젝트별 브랜치 묶음·정렬·예약 숨김·표시 개수 옵션을 제공한다([ADR-0045](decisions/0045-sidebar-view-and-card-count.md), [ADR-0047](decisions/0047-branch-grouped-workspaces.md)).
+- **단일 Claude Code 세션·서브에이전트 읽기 전용 시각화**: `crates/o-core/src/sessions.rs`, `crates/o-cli/src/commands/{sessions,runs}.rs`(`o sessions`, `o runs --sessions`)가 Claude 설정 폴더(`CLAUDE_CONFIG_DIR`, 없으면 `~/.claude`)와 깨끗한 프로필의 `projects` 아래 메인 대화·`subagents/agent-*.jsonl`을 합성 실행(`session-<id>`)으로 변환한다. `Office.tsx`에서 메인 대화를 총괄 자리에, 각 서브에이전트를 캐릭터로 표시한다(링크·정션은 따라가지 않음).
+- **코드·지식 그래프 3D 시각화**: `crates/o-core/src/graph/`, `crates/o-core/src/dream.rs`, `app/src/features/{graph,wiki,dreaming}/`에서 Grafly 기반 코드 그래프와 Dreaming 지식 그래프를 3D로 표시한다([ADR-0033](decisions/0033-graph-tab.md), [ADR-0041](decisions/0041-dreaming.md), [ADR-0051](decisions/0051-bundled-grafly.md)).
+- **실시간 폴링**: `app/src/data/useLiveRuns.ts`가 최근 실행 50개(설정 시 Claude Code 세션 포함)를 보이는 동안 2초, 숨김 상태에서 15초 간격으로 읽는다. 데스크톱 앱은 실제 기록만 표시하며 데모로 전환하지 않는다.
+- **카드 내 서브에이전트 안내와 사용량 집계**: Claude(`Agent 도구`)·Codex(`서브에이전트 도구`) 카드가 자체 서브에이전트를 쓸 수 있도록 안내하며([ADR-0037](decisions/0037-parallel-cards-and-subagents.md), `crates/o-core/src/providers/{claude,codex}.rs`), 하위 에이전트 토큰 사용량은 [ADR-0044](decisions/0044-usage-accounting-and-model-selection.md)로 정산한다(`crates/o-core/src/usage/{accounting,codex_tree}.rs`).
 
-진행 중: `<개인>-office-nextup`이 목표 1–2를 담당한다. 이 기준 소스에는 그 결과가 반영되지 않았다.
+남은 것:
 
-남은 순서:
-
-1. O 카드와 공식 CLI 내부 서브에이전트의 식별자·부모 관계·수집 가능 범위를 정하고 이벤트 계약을 ADR로 합의한다.
-2. 한 프로바이더의 부모 1개·자식 1개 기록부터 수집해 사무실과 카드 기록을 연결한다.
-3. 단일/복수 프로바이더와 종료·실패 상태를 검증한 뒤 외부 세션 수집 범위를 넓힌다.
-
-현재 관측 대상은 O 실행 기록이다. 임의의 외부 CLI·Orca 세션 전체나 CLI 내부 서브에이전트 트리를 자동 수집하지 않는다.
+1. **O 카드 내부 서브에이전트 트리 시각화 부재**: `crates/o-core/src/run/events.rs`에는 여전히 `card.session`만 있고 O 카드와 그 내부 서브에이전트 간의 부모·자식 관계 이벤트가 없다. 사용량 정산은 가능하지만, O 실행 카드 안에서 뜬 서브에이전트를 사무실 캐릭터나 트리로 표시하지는 못한다.
+2. **Claude Code 외 외부 CLI 세션 관측 부재**: `crates/o-core/src/sessions.rs`는 Claude Code transcript만 읽는다. Codex·OpenCode·Devin·Antigravity·Orca의 외부 세션은 사무실에 수집하지 않는다.
+3. **세션 캐시 재작성 감지 한계(옛 O2)**: `crates/o-core/src/sessions.rs`의 `fold_file`은 `size >= entry.offset`과 `offset - 1` 위치의 `\n` 여부만 검사하므로, 같은 크기 이상으로 통째로 교체된 transcript를 이어 읽기로 오판할 수 있다.
+4. **미확인 사항**: 실제 설치 앱에서 다수 프로바이더·서브에이전트 동시 실행 시의 사무실 UI 렌더링 성능과 레이아웃은 이 문서 갱신 작업에서 직접 실행 확인하지 않았다.
 
 ## 2. NextUP
 
@@ -60,23 +60,18 @@
 
 현재 있는 것:
 
-- `app/src/data/projects.ts`: 실행의 프로젝트 경로로 묶어 최근 활동순으로 나열하고, 사용자 그룹은 브라우저에 저장한다.
-- `src/core/attention.ts`의 `nextUp`: 미응답 총괄 메시지, 완료 카드의 PR 링크, 24시간 내 완료 실행, 대기 카드를 뽑는다.
-- 같은 함수가 실패·중지·한도와 실행 중 10분 넘게 자기 기록이 없는 카드를 구분하고, 종류와 대기 시간으로 정렬한다.
-- `app/src/features/work/WorkDashboard.tsx`, `NextUp.tsx`: 기다리는 일·멈춘 일, 실행 흐름과 활동을 보여 준다.
-- NextUp 티켓은 기록 열기, PR 링크, 답장·중지·상태 명령 복사와 처리 표시를 지원한다.
-- `app/src/features/work/WorkTab.tsx`, `app/src/shell/SidePanel.tsx`: 실제 NextUp 입력은 선택한 프로젝트의 실행들이다.
+- **전체 프로젝트 통합 NextUp과 규칙 기반 추천**: `src/core/attention.ts`의 `nextUp`, `nextUpByProject`, `recommend`와 `app/src/features/work/{AllNextUp,NextUp,WorkDashboard}.tsx`가 여러 프로젝트의 실행과 Claude Code 세션을 한 화면에서 비교해 보여 준다.
+  - `nextUp`: 미응답 총괄 질문·승인 요청(취소된 메시지 제외, `--reply-to` 매칭), 완료 카드의 PR 링크, 24시간 내 완료 실행, 대기 카드, 실패·중지·한도·10분 이상 무응답(`SILENT_MS`) 카드를 분류한다.
+  - `recommend`: 멈춘 작업(실패·무응답·한도·중지) → 미응답 질문 → 검토 대기 PR(같은 PR을 보고한 여러 카드는 하나로 묶음) → `IDLE_DAYS=3`일 이상 손대지 않은 미완료 프로젝트 순으로 한 줄 이유와 함께 최대 5건을 추천한다.
+- **프로젝트 등록과 격리**: `crates/o-core/src/projects.rs`([ADR-0009](decisions/0009-project-registry.md)), `app/src/data/projects.ts`가 프로젝트 루트와 등록 폴더(`projects.json`) 기준으로 실행·세션·총괄 대화를 묶는다. 읽기 전용 Claude Code 세션 티켓에는 O 명령을 내지 않는다(`src/core/attention.ts`의 `needsAction`·`ticketCommand`).
+- **티켓 조작과 후속 지시 경로**: 티켓에서 기록·대화 열기, PR 외부 링크, 답할 티켓의 답장 명령(`o msg send ... --reply-to`)·무응답 티켓의 중지 명령(`o stop`) 복사, 처리 표시를 지원한다. 기존 카드 세션·작업 폴더를 이어가는 후속 지시는 `o followup <runId> <cardId>`(`crates/o-cli/src/commands/followup.rs`, `crates/o-core/src/run/followup.rs`, [ADR-0022](decisions/0022-agent-session-continuations.md))와, "기록 열기"로 들어간 카드 기록 화면의 입력창(`app/src/features/chat/CardTranscript.tsx`; Antigravity 터미널 카드와 외부 세션은 제외)으로 보낼 수 있다.
 
-진행 중: `<개인>-office-nextup`. 현재 구현은 기록에서 조건에 맞는 일을 추리는 규칙 기반 목록이다.
+남은 것:
 
-남은 순서:
-
-1. 여러 프로젝트의 미처리 항목을 함께 비교하는 조회 경로부터 연결하고, 최근 50개 밖의 오래 멈춘 작업도 놓치지 않게 한다.
-2. 추천 이유·원래 작업·필요한 문맥을 묶은 최소 재개 자료를 목표 5의 검색 결과와 연결한다.
-3. 재개/새 카드 전달을 목표 6의 실행 경로에 연결하고, 처리 표시·중복·오래된 추천을 검증한다.
-
-아직 작업 의미·의존성·예산을 판단해 새 후속 작업을 추천하거나, 멈춘 CLI 세션을 그대로 재개하지 않는다.
-처리 표시는 `NextUp.tsx`의 로컬 저장소에 최대 500개만 보존하며 서버의 작업 완료 상태를 바꾸지 않는다.
+1. **최근 50개 실행 밖의 오래 멈춘 작업 누락 가능성**: `app/src/data/useLiveRuns.ts`의 `RUN_LIMIT = 50`과 `o runs` 기본 `--limit 50`(`crates/o-cli/src/commands/runs.rs`) 범위 안에서만 NextUp과 추천을 계산한다.
+2. **NextUp 티켓에서 바로 재개하는 경로 없음**: `AllNextUp.tsx`·`NextUp.tsx`에는 기록·프로젝트 열기, PR 링크, 명령 복사, 처리 표시만 있다. 후속 지시는 카드 기록 화면으로 한 번 더 들어가 직접 써야 하며, 티켓에서 재시도 카드를 실행하거나 목표 5의 `o context` 검색 결과로 최소 재개 자료를 묶어 주는 경로는 없다.
+3. **의미·의존성·예산 기반 후속 작업 추천 부재**: 현재 `recommend`는 상태와 경과 시간 기반의 순수 규칙 추천이며, 작업 의미·예산 여유·이슈 우선순위를 판단해 새 후속 작업을 제안하지 않는다.
+4. **로컬 처리 표시 한계**: `app/src/features/work/NextUp.tsx`의 `useHandled`는 브라우저 저장소(`project-o-handled`)에 최대 500개(`HANDLED_MAX`)만 보관하며 `o.db`나 실행 상태를 바꾸지 않는다.
 
 ## 3. AI와 인간의 공동 작업
 
@@ -84,47 +79,44 @@
 
 현재 있는 것:
 
-- `src/core/attention.ts`의 `prOf`는 카드 결과·로그에서 첫 GitHub PR URL을 찾고, 완료 카드에 검토 티켓을 만든다.
-- `app/src/features/chat/CardTranscript.tsx`, `AllNextUp.tsx`는 그 링크와 PR 검토 상태를 표시한다.
-- `crates/o-core/src/run/team.rs`, `crates/o-core/src/policy.rs`: 같은 실행의 카드와 총괄이 `o msg`로 대화하고 발신자·수신자·내용을 검사한다.
-- `crates/o-guard/src/hook.rs`, `scan.rs`: 보호 브랜치 직접 변경과 규칙 밖 병합을 해당 훅 경로에서 막는다.
-- `.github/workflows/branch-flow.yml`, `merge-guard.yml`: PR 방향 검사와 대표 외 보호 브랜치 병합·push 경보가 있다.
+- **`o review` 교차 검토 CLI와 앱 UI**([ADR-0006](decisions/0006-pr-cross-review.md)): `crates/o-core/src/review.rs`, `crates/o-cli/src/commands/review.rs`, `app/src/features/work/ReviewRequest.tsx`가 구현·통합됐다.
+  - 공식 `gh pr view`/`gh pr diff`로 PR을 읽고, O 실행 기록(최근 300개)과 PR 본문 표식으로 작성 주체(에이전트/사람)를 판별해 검토자를 고른 뒤(`choose_provider`: Claude 작성 → Codex, 그 외 → Claude, `--provider`로 지정 가능) 파일 수정·승인·병합을 하지 말라고 지시한 1장 검토 카드를 실행한다.
+  - 읽기 전후 `headRefOid` 일치와 로컬 작업 트리 청결 여부(`local_tree`)를 확인하고, 정책 위반 줄은 생략(`redact`)하며, 프롬프트 전체를 `LIMITS.max_task_chars`(20,000자) 안에 맞춘다. 검토 카드에는 공유 컨텍스트를 주입하지 않는다.
+  - 검토문은 카드가 쓸 수 없는 `<home>/reviews/<runId>.md`에 저장하고, `--post` 시 게시 직전 head 변경이 없을 때만 `gh pr comment`로 댓글을 남긴다(승인·병합 불가, `review.posted` 기록).
+  - 앱에서 카드 기록의 PR 옆 "에이전트 검토 요청" 버튼(`CardTranscript.tsx`)과 프로젝트 작업 대시보드의 "사람이 올린 PR 검토 맡기기" 입력 폼(`WorkDashboard.tsx`)을 제공한다.
+- **팀 대화·질문·승인 경계**: `crates/o-core/src/run/{team,team_command,msg_relay}.rs`, `o msg`가 질문(`--question`), 사람 전용 승인 요청(`--approval`), 확인(`ack`), 대기(`wait`), 취소(`cancel`)와 Codex 카드 우편함 중계를 지원한다([ADR-0026](decisions/0026-durable-team-messages.md), [ADR-0028](decisions/0028-team-question-references.md), [ADR-0043](decisions/0043-audit-2026-11-11-boundaries.md)).
+- **GitHub 이슈·로컬 발견 연결**: `crates/o-core/src/issues.rs`, `crates/o-cli/src/commands/issues.rs`, `app/src/features/work/IssuesPanel.tsx`에서 `o issues search|record|list|classify|resolve|reopen`으로 GitHub 이슈를 조회하고 로컬 `issues.db`에 발견을 추적한다([ADR-0027](decisions/0027-issue-findings.md), GitHub 쓰기 없음).
+- **브랜치·병합 보호 체계**: 에이전트 훅(`crates/o-guard/src/hook.rs`), git 훅(`.githooks/`, `crates/o-guard/src/scan.rs`), CI(`.github/workflows/{guard,branch-flow,merge-guard}.yml`)와 5개 보호 브랜치(`test_2`, `test_1_hotfix`, `test_1`, `main_hotfix`, `main`)의 GitHub 규칙 집합이 적용돼 있다([ADR-0012](decisions/0012-remove-approval-waits.md), [ADR-0021](decisions/0021-test1-hotfix-branch.md), [ADR-0031](decisions/0031-test1-approval-and-main-hotfix.md), [ADR-0038](decisions/0038-ci-release-gate-and-signing.md), [ADR-0046](decisions/0046-security-remediation.md)). PR 교차 검토는 선택 사항이다([ADR-0012](decisions/0012-remove-approval-waits.md)). 2026-11-26에 GitHub API로 조회한 규칙 집합 4개(5개 브랜치)는 모두 활성이고, 필수 검사는 `policy`·`check`다. `windows`는 필수 검사에 들어 있지 않다.
 
-진행 중: `<개인>-pr-review`가 목표 3과 `o review`를 담당한다. 현재 `crates/o-cli/src/commands/`에는 이 명령이 없다.
+남은 것:
 
-남은 순서:
-
-1. PR 번호·검토할 head 커밋·작성 주체를 확인해 검토 카드를 만드는 `o review`의 실제 동작과 검증 결과를 통합한다.
-2. 인간 PR → 에이전트 검토 결과, 에이전트 PR → 인간 확인을 각각 연결하고 새 커밋이 생기면 이전 검토와 구분한다.
-3. PR의 실제 열림·병합·검토 상태를 NextUP에 반영해 이미 처리한 PR이 계속 검토 대상으로 남지 않게 한다.
-
-현재의 PR 표시는 링크 탐지다. 작성자 분류·diff 검토·검토 요청·리뷰 게시·상태 동기화는 구현돼 있지 않다.
-브랜치 흐름은 개인/작업 → `test_2` → `test_1` → `main`, merge commit만 사용한다.
-ADR-0003의 CI 경보는 사후 감지이며 GitHub 웹 병합을 사전에 강제 차단하지 못한다.
+1. **PR 실시간 상태의 NextUp 동기화 부재**: `src/core/attention.ts`의 `prOf`는 여전히 카드 로그·결과에서 PR URL을 탐지할 뿐, GitHub의 실제 열림·병합·닫힘·리뷰 상태를 조회해 반영하지 않는다. 이미 병합되거나 닫힌 PR도 로컬에서 처리 표시하지 않으면 검토 티켓으로 남는다.
+2. **새 커밋·인간 검토 완료 추적 미연동**: `o review --post`가 게시 직전 head 변경을 막기는 하지만, 에이전트 PR에 새 커밋이 올라온 뒤 이전 검토와 구분해 재검토를 띄우거나 사람의 검토 완료 상태를 NextUp에 자동 반영하는 경로는 없다.
+3. **필수 검사 `check` 미실행**: `branch-flow.yml`의 마지막 실행은 2026-11-11이고, PR #136에도 `check`가 붙지 않아 병합 상태가 BLOCKED다. 기본 브랜치 `main`의 파일은 `pull_request`, `test_2`의 파일은 `pull_request_target`만 선언한다. 원인 설명과 조치안은 작성 시점에 열려 있는 PR #137에 있다(병합 전).
+4. **미확인 사항**: 실제 GitHub PR에 대한 `o review --post` 실행과 댓글 게시는 이 문서 갱신 작업에서 실행 확인하지 않았다.
 
 ## 4. 사용량 최적화
 
-> 하루 최대 사용량을 주간의 12~14%로, 남은 시간을 계산해 effort 자동 조절.
+> 하루 사용 예산을 주간의 12~14%로, 남은 시간을 계산해 effort 자동 조절.
 
 현재 있는 것:
 
-- `crates/o-core/src/usage/mod.rs`, `probe.rs`: 공식 CLI를 통해 Codex·Antigravity의 구독 창 사용 비율과 초기화 시각을 조회한다.
-- `crates/o-core/src/providers/`: Claude 실행 스트림의 구독 창을 `quota`로, 세 프로바이더의 토큰을 `card.usage`로 정규화한다.
-- `app/src/features/usage/UsagePanel.tsx`: 읽어 온 실행의 토큰 합계와 5시간·주간 구독 창을 표시한다.
-- `crates/o-core/src/policy.rs`: 계획당 8장, 하루 60장, 전체 동시 6개, Claude/Codex 각 3개·Antigravity 2개 상한이 있다.
-- `crates/o-core/src/run/runner.rs`: 시작 전 상한·쿨다운을 확인하고, 실행 중 한도 감지 시 같은 프로바이더의 대기 카드도 실패 처리한다.
-- `crates/o-core/src/run/plan.rs`, `providers/`: 카드에 지정된 `effort`를 검증·전달한다. `skills/o/SKILL.md`는 총괄에게 사용량 확인과 선택을 안내한다.
+- **하루 사용 예산과 effort 자동 조절**([ADR-0004](decisions/0004-daily-usage-budget.md), [ADR-0013](decisions/0013-profile-and-budget-switches.md)): `crates/o-core/src/usage/budget.rs`, `crates/o-cli/src/commands/budget.rs`, `crates/o-core/src/policy.rs`(`daily-budget`), `crates/o-core/src/run/runner.rs`, `app/src/features/usage/UsagePanel.tsx`("오늘" 고리)가 구현·통합됐다.
+  - 로컬 하루(자정~자정, 주간 초기화가 먼저 오면 그 시각까지) 동안 주간 한도의 12·13(기본)·14%를 하루 예산으로 배분한다(`o budget --percent 12|13|14`, 기본 켜짐, `--on|--off`).
+  - 남은 예산 비율(`remaining_share`)과 남은 시간 비율(`time_share`)을 비교해 속도가 빠르면 `Behind`(1단계 낮춤), 매우 빠르면 `FarBehind`(2단계 낮춤, 최저 `low`, 상향 없음)으로 카드 시작 직전 effort를 조정하고 `card.budget` 이벤트를 남긴다. 예산 초과(`Over`) 시 새 카드를 `daily-budget`으로 거부한다.
+  - `o.db`의 `usage_snapshots`에 스냅샷을 쌓고, 자정 전 기록 부재와 당일 주간 초기화 전환도 처리한다(`budget::group_spend`).
+- **구독 창 조회·수집 범위**: `crates/o-core/src/usage/probe.rs`와 `crates/o-core/src/providers/`에서 Codex는 `usage_windows`로 조회(실행 프로필 로그인 기준, 10분 초과 시 `refresh_if_stale`)하고, Claude는 실행 스트림 `quota` 이벤트로 수집한다. Antigravity 자동 조회는 보류돼 `agy::Agy::usage_windows`가 `Err(AGY_UNAVAILABLE)`를 반환하며 `daily_budget()`은 `false`다([ADR-0020](decisions/0020-antigravity-policy.md)). OpenCode·Devin도 `daily_budget() == false`("예산 적용 안 됨")다.
+- **동시 실행 상한·카드 수 정책·과금 보호**: `crates/o-core/src/policy.rs`의 `LIMITS`는 계획당 8장, 전체 동시 6개, Claude·Codex 각 3개, Agy·OpenCode·Devin 각 2개이며 날짜별 카드 수 상한은 없다([ADR-0045](decisions/0045-sidebar-view-and-card-count.md)). RAM 상태 확인 `o ram`(`crates/o-cli/src/commands/ram.rs`)과 API 과금 모드 `o billing --warn|--subscription`(`crates/o-core/src/agents/billing.rs`, [ADR-0035](decisions/0035-api-key-env-pass-through.md))이 있다.
+- **하위 에이전트 사용량 정산과 구독 한도 자동 전환**([ADR-0044](decisions/0044-usage-accounting-and-model-selection.md)):
+  - `crates/o-core/src/usage/{accounting,codex_tree,reconcile}.rs`, `o tokens reconcile`로 Claude `modelUsage` 전체 트리와 Codex `CODEX_HOME` 자식 세션 사용량을 정산 이벤트(`card.usage.settled`, `lead.usage.settled`)로 기록·보정한다.
+  - `crates/o-core/src/usage/fallback.rs`, `o fallback`(기본 OFF): 확인된 구독 한도(`subscription_limits`)에 한해 사용자가 지정한 타 프로바이더·모델로 작업당 최대 1회 전환하고 `card.fallback`/`lead.fallback`을 기록한다(예산 초과·일반 429·프로필 오류는 전환하지 않음).
 
-진행 중: `<개인>-budget`이 목표 4를 담당한다. 카드 수 상한과 주간 사용량 비율 예산은 서로 다른 기준이다.
+남은 것:
 
-남은 순서:
-
-1. 12~14% 중 적용값, 하루 경계, 주간 초기화, 프로바이더/모델 그룹별 계산 단위와 남은 시간의 의미를 합의한다.
-2. `quota` 관측값의 신선도·초기화·누락을 처리한 예산 계산을 연결하고, 추천/선택한 effort와 이유를 기록한다.
-3. 사용자가 지정한 모델·effort와 기존 정책 상한을 보존하면서 자동 조절 경로를 검증한다.
-
-현재는 주간 예산 배분·남은 시간 기반 effort 자동 선택·예산 소진 예측이 없다.
-토큰 개수만으로 구독 한도의 남은 비율을 환산하지 않는다. 한도 조회가 없으면 추정과 관측을 구분해야 한다.
+1. **오래 대기한 카드의 사용량 재조회 부재(옛 B3)**: `crates/o-core/src/run/runner.rs`는 `run_detached` 진입 시 1회 `budget::refresh_if_stale`를 실행하고, 이후 슬롯·선행 작업을 기다린 카드가 시작할 때는 `budget::assess_now`(저장 스냅샷 조회)만 호출해 대기 중 변한 Codex 사용량을 다시 조회하지 않는다.
+2. **프로바이더별 관측 공백**: Claude는 별도 무비용 조회(`usage_windows`)가 없어 실행 스트림에서 `quota`를 받기 전에는 주간 기록이 `Unknown`으로 남는다. OpenCode·Devin·Antigravity에는 하루 예산이 적용되지 않는다.
+3. **하위 집계 완전성 및 실계정 검증 한계**: `crates/o-core/src/usage/accounting.rs`는 Codex rollout 형식이 전체 자손 목록의 완전성을 증명하지 못하므로 정상 수집 시에도 `complete: false`로 정산한다. 이 때문에 `crates/o-core/src/context/tokens.rs`에서 Codex 카드는 `incompleteCards`에 포함돼 `groups`·`o tokens --compare` 평균에서 제외된다(개별 실행의 `runs[].cards[]`와 `events.jsonl`에는 남음). 또한 Claude 초기화 모델 조회·실제 구독 한도 전환은 fixture 회귀 검사만 마쳤으며 실계정 조합 검증은 남아 있다([2026-11-12-usage-accounting.md](reports/2026-11-12-usage-accounting.md)).
+4. **예산 소진 예측·난이도 기반 조정 부재**: 현재 속도로 언제 한도에 닿는지 사전 예측하거나, 작업 난이도에 따라 effort를 차등 배분·상향하는 기능은 없다.
 
 ## 5. 세션 공유
 
@@ -132,24 +124,24 @@ ADR-0003의 CI 경보는 사후 감지이며 GitHub 웹 병합을 사전에 강�
 
 현재 있는 것:
 
-- `crates/o-core/src/run/store.rs`, `runner.rs`: 실행 계획, 정규화 이벤트, 카드별 원시 출력과 오류 로그를 로컬에 남긴다.
-- `crates/o-core/src/run/index.rs`: JSONL의 새 완결 행만 SQLite에 반영하며 실행·이벤트·시작 수·쿨다운·차단을 관리한다.
-- `crates/o-cli/src/commands/runs.rs`: `o runs --json --project <폴더> --limit N`으로 프로젝트별 실행 기록을 조회할 수 있다.
-- `crates/o-core/src/run/team.rs`: `o msg read`는 같은 실행 안의 새 메시지를 읽는다. 프로젝트 전체 세션 검색 명령은 아니다.
-- `crates/o-core/src/agents/clean.rs`: 별도 홈·환경변수로 개인 훅·전역 지침·스킬·MCP·메모리·설정을 분리하고 `o agents doctor`로 점검한다.
-- `o dispatch --clean plan.json`과 `run/runner.rs`가 깨끗한 프로필 실행을 연결한다. 프로젝트 지침·상위 폴더 지침까지 모두 제거하는 것은 아니다.
+- **FTS5 프로젝트 컨텍스트 검색과 카드 자동 주입**([ADR-0005](decisions/0005-shared-session-context.md)): `crates/o-core/src/context/mod.rs`, `crates/o-cli/src/commands/context.rs`가 구현·통합됐다.
+  - `o.db`의 `context_fts`(FTS5 `unicode61`, 한국어 조사 제거 접두 일치 + bm25)에 완료 카드 결과(`result`), 팀 대화(`message`), 수동 메모(`o context add`, `note`)를 색인한다.
+  - 실행 시작 시 `context::prepare`가 `card.task`로 같은 프로젝트 상위 6건을 검색해 비신뢰 참고 자료 구획(`<<<O_CONTEXT_BEGIN>>>`~`<<<O_CONTEXT_END>>>`, 전체 1,500자·항목당 600자 상한)으로 주입하고 `run.context`를 남긴다(`--no-context`로 끌 수 있음).
+  - Claude·Codex·OpenCode 카드는 실행 중 `o context "<질문>"`(읽기 전용, 자기 실행 프로젝트로 강제 고정), `--result`(선행 카드 결과 검증 분할 읽기), `--lead-result`(긴 총괄 답변 원문 읽기)을 쓸 수 있다.
+  - 옛 한계 **C2는 해소됨**: `context_seen`이 `events`·`bytes`·`prefix_hash`를 함께 보관하고 `still_starts_with`로 재작성을 감지해 처음부터 다시 색인한다(`crates/o-core/src/context/mod.rs`).
+- **(ADR-0052로 제거됨) 깨끗한 에이전트 프로필과 Codex 샌드박스 준비 검증**([ADR-0013](decisions/0013-profile-and-budget-switches.md), [ADR-0040](decisions/0040-codex-profile-sandbox-readiness.md), [ADR-0046](decisions/0046-security-remediation.md)): `crates/o-core/src/agents/clean.rs`, `crates/o-core/src/providers/codex_sandbox.rs`, `o agents doctor|status|setup codex`. 기본 실행이 `--profile project-o`이며, Windows Codex는 `sandbox-check.json`(버전·config 해시 일치) 통과 전까지 `profile-not-ready`로 차단하고 별도 `<에이전트 루트>/codex/tmp`를 사용한다.
+- **선택적 스킬·하네스·Dreaming Wiki·반복 실패 조정**([ADR-0041](decisions/0041-dreaming.md)):
+  - `crates/o-core/src/skills.rs`: `.oskills/index.json`과 `<home>/harness/`에서 태스크 키워드·`$이름`으로 최대 5건을 선택해 주입(`card.guides`).
+  - `crates/o-core/src/dream.rs`, `o dream`, `o context --wiki [태그]`·`--wiki-read <문서>`: 외부 자료·작업 성공/실패·도구 오류·배운 것(`o msg send --to wiki`)을 태그 색인(`dream_index`)해 카드가 필요한 문서만 한 번에 하나씩 열람한다.
+  - `crates/o-core/src/tuning.rs`: 최근 30일 반복 실패를 프로젝트 카드 프롬프트에 자동 추가하고 `o dream changes|revert|restore`로 되돌릴 수 있다.
+- **토큰 보고·비교**: `crates/o-core/src/context/tokens.rs`, `crates/o-cli/src/commands/tokens.rs`(`o tokens [--project] [--since] [--compare] [--json]`, `o tokens reconcile`)가 모드별(4개 조합) 카드당 평균, 실행·카드·프로바이더별 합계, 총괄 부대 비용, 미보고·불완전 카드 수, 입력 캐시 비율을 보고한다. 앱의 `app/src/features/usage/TokenCard.tsx`는 그중 방식별 카드당 평균, 완전하게 보고된 합계·캐시 비율, 미보고·일부 누락 수, 총괄 현황을 표시한다.
 
-진행 중: `<개인>-context`가 목표 5와 토큰 보고 명령 `o tokens`를 담당한다. 현재 CLI에는 `o tokens`가 없다.
+남은 것:
 
-남은 순서:
-
-1. 프로젝트·세션·원본 이벤트 위치를 보존하는 최소 검색 결과 형식과 읽기 권한을 ADR로 정한다.
-2. 같은 프로젝트의 필요한 기록만 조회하고, 카드 프롬프트에 출처와 길이 제한을 둔 문맥을 주입한다.
-3. 무관한 기록·오래된 결정·다른 프로젝트 정보가 섞이지 않는지 확인한 뒤 clean + 공유의 토큰 절감을 측정한다.
-
-SQLite 색인은 현재 실행 목록/이벤트 조회용이며 의미 검색·요약·선택 주입 기능은 없다.
-`card.session` 기록만으로 프로바이더 세션을 재개하거나 다른 에이전트에 문맥이 전달되지는 않는다.
-깨끗한 프로필과 공유 문맥은 함께 검증해야 한다. 필요한 프로젝트 규칙까지 빠져 결과가 틀리면 최적화 성공이 아니다.
+1. **깨끗한 프로필 + 세션 공유의 통제 A/B 본 측정 미완료**(ADR-0052 이후 프로필 축은 새로 잴 수 없고 세션 공유 `--no-context` 축만 남음): 2026-11-09 실측([token-benchmark.md](token-benchmark.md))은 새 복제본(주입 0건)이라 깨끗한 프로필 단독만 측정됐고 Codex B도 당시 샌드박스 미설정으로 작업을 못 했다. 실제 컨텍스트 주입이 켜진 본 A/B 측정과 성공 기준 확정이 남아 있다([token-ab-plan.md](token-ab-plan.md)).
+2. **앱·`o runs`의 FTS 비동기화(옛 C3 유지)**: `crates/o-core/src/run/store.rs`의 `read_runs`는 `index::ingest`만 호출하고 `context::sync`를 호출하지 않는다. 방금 끝난 카드 결과는 다음 실행의 `context::prepare`나 카드 밖 `o context` 호출 때 검색에 반영된다.
+3. **키워드 검색 한계**: FTS5 조사 제거 접두 검색 기반이며 의미 검색·자동 요약·오래된 결정의 만료/충돌 정리는 없다.
+4. **프로바이더 격리·검색 제약**: Antigravity·Devin 카드는 `searches_context() == false`라 실행 중 `o context`를 호출하지 못한다. ADR-0052 이후에는 모든 프로바이더가 평소 설정으로 실행되므로 사용자 하네스(훅·스킬·MCP·전역 지시)가 카드에 그대로 적용된다.
 
 ## 6. 하네스
 
@@ -157,92 +149,48 @@ SQLite 색인은 현재 실행 목록/이벤트 조회용이며 의미 검색·�
 
 현재 있는 것:
 
-- `skills/o/SKILL.md`: 총괄이 파일 소유권이 겹치지 않도록 카드를 나누고 provider·model·effort를 고르는 절차가 있다.
-- `crates/o-core/src/providers/`: 카드 목표·동료 목록·팀 대화 방법·결과 요약 지시를 짧은 프롬프트로 만든다.
-- `crates/o-core/src/policy.rs`, `run/runner.rs`: 총괄이 만든 계획을 검사하고 각 카드를 독립된 공식 CLI 프로세스로 실행한다.
-- O 카드는 특정 CLI의 내장 서브에이전트 호출이 아니다. 별도 CLI 세션이 같은 프로젝트 폴더에서 일하며 실행별 팀 채널로 연락한다.
-- `app/src/features/settings/Onboarding.tsx`, `Settings.tsx`, `AgentSetup.tsx`: 공식 CLI 상태 확인·설치·로그인과 깨끗한 프로필 선택이 있다.
-- `app/src/data/settings.ts`의 clean(설정 "project_O 프로필 사용") 기본값은 true이고, 상태 확인·로그인과 카드·총괄 실행에 전달된다. CLI도 기본이 `--profile project-o`다(ADR-0013).
+- **프로젝트 총괄 채팅·다중 탭·전체 총괄**([ADR-0008](decisions/0008-lead-chat.md), [ADR-0018](decisions/0018-lead-work-graph.md), [ADR-0032](decisions/0032-overall-lead.md), [ADR-0034](decisions/0034-lead-tabs.md), [ADR-0036](decisions/0036-overall-design-and-review.md)): `crates/o-core/src/lead/`, `crates/o-cli/src/commands/lead.rs`, `app/src/features/chat/{LeadThread,LeadTabs,LeadApprovalCard,LeadWork,Composer}.tsx`.
+  - 프로젝트당 최대 4개 총괄 탭(`leads/open.json`) 중 직접 수정 담당(`writer`)은 1개, 나머지는 읽기 전용이다.
+  - 일반 모드에서는 읽기·검색만 바로 실행하고 쓰기·명령·웹 요청은 가드 선검사 후 건별 승인 카드(`lead/approvals.rs`, `o _lead-approve`, Codex `app-server` `on-request`, 10분 제한, `o lead decide`)로 사람에게 묻는다. 도구 진행 단계는 `lead/steps.rs`·`LeadWork.tsx`에 표시된다.
+  - 전체 총괄(`lead/overall.rs`, `--overall`)은 프로젝트 루트에서 전체 현황을 보고 설계(`o-design`)·요청 전달 제안(`o-forward`, 사람의 `o lead forward`로만 전달)·프로젝트 계획 검토(`o-review`, 승인 시 실행·보완 최대 2회)를 수행한다.
+- **카드 질문 자동 전달·복구·후속 지시**([ADR-0022](decisions/0022-agent-session-continuations.md), [ADR-0028](decisions/0028-lead-and-card-questions.md), [ADR-0029](decisions/0029-card-lead-wakeup.md)): `crates/o-core/src/run/runner.rs`(`monitor_lead`), `crates/o-core/src/lead/{worker_reply,recovery}.rs`, `o _lead-watch`, `o lead wake|retry`가 카드의 질문(`--question`)을 분배한 열린 총괄 탭에 전달하고 답을 돌려준다(승인 요청 `--approval`은 사람 결정 대기). `o followup`·`o-followup`으로 분배한 카드의 세션과 작업 폴더를 이어 후속 지시를 보낼 수 있다.
+- **병렬 실행·격리·안정성·예약·YOLO**:
+  - `o dispatch`와 `o lead dispatch`가 카드별 분리 작업 폴더(`crates/o-core/src/run/workspaces.rs`, Git worktree·`depends_on` 코드 인계·공용 `CARGO_TARGET_DIR` 캐시·종료 후 빌드 산출물 정리, [ADR-0025](decisions/0025-parallel-handoff.md), [ADR-0047](decisions/0047-branch-grouped-workspaces.md)), 자원 예약(`run/leases.rs`), 죽은 실행기 자동 정리·Windows Job Object(`run/job_watch.rs`, `o resources`, [ADR-0039](decisions/0039-dead-runner-cleanup.md)), 승인 입력 불변 전달(`run/input.rs`, [ADR-0049](decisions/0049-approved-execution-input.md))을 수행한다.
+  - YOLO 모드와 자동 실행 한도(`run/yolo.rs`, `o yolo`, [ADR-0014](decisions/0014-yolo-mode.md)), Windows 예약 실행(`crates/o-core/src/schedule.rs`, `o schedule`, [ADR-0019](decisions/0019-navigation-images-schedules.md)), 공식 CLI 설치·로그인·모델 목록(`crates/o-core/src/agents/`, `providers/models.rs`)이 연결돼 있다.
+- **터미널 에이전트**([ADR-0042](decisions/0042-terminal-agents.md)): `crates/o-core/src/term/mod.rs`, `o term`, `o agy`, `app/src/features/terminal/`이 Antigravity 총괄 터미널(계획 파일 감시)과 동의 후 터미널 카드 실행을 제공한다.
 
-총괄 채팅(`<개인>-lead`, [ADR-0008](decisions/0008-lead-chat.md)) — 남은 순서 1–3 중 1·2와 3의 일부를 구현했다:
+남은 것:
 
-- `crates/o-core/src/lead/`: 프로젝트별 총괄 스레드(`leads/<id>/events.jsonl`, "새 대화"), Claude·Codex 총괄의 읽기 전용 한 턴과 세션 재개(`Provider::lead`), 계획 블록(` ```o-plan `)을 읽어 프로젝트를 고정하고 `o dispatch`와 같은 정책으로 검사해 저장, 사람이 누른 "실행"만 다시 검사해 한 번 dispatch, 첨부(이미지·문서, O 상태 폴더 밖), 총괄 토큰을 `o tokens`의 부대 비용으로.
-- `o lead send|show|new|attach|dispatch|stop`, Tauri `lead_*`, 개발 서버 `/api/lead/*`. 앱 입력창(에이전트·노력 선택, 첨부, 중지)과 계획 카드, 설정 → 총괄. 설정의 "project_O 프로필 사용"이 총괄 실행과 계획 dispatch(`--profile project-o|own`)에 실제로 전달된다.
-- Antigravity는 읽기 전용 모드를 보장하지 못해 총괄에서 뺐다(카드로는 그대로 쓴다). 카드의 provider·model·effort는 총괄이 고른다.
-- 실제 확인(2026-11-02): 로그인된 Claude CLI로 홈 밖 임시 프로젝트에 `o lead send --effort low`를 보내 카드 1장 계획이 저장되고 정책을 통과했다(실행은 하지 않음). 총괄 한 턴 입력 4,234 · 캐시 3,223 · 출력 567 토큰.
-- 데스크톱 앱은 실제 데이터만 보인다. 녹화된 데모는 브라우저 미리보기(`?source=demo`, 개발 서버)에만 있다.
+1. **총괄 답변 본문 스트리밍 부재**: 도구 진행 단계(`lead.step`, `LeadWork.tsx`)는 중간에 표시되지만, `crates/o-core/src/lead/event.rs`의 답변 이벤트는 완료된 `lead.reply`뿐이라 답변 텍스트 자체의 실시간 스트리밍 표시는 없다.
+2. **실패 카드 재시도 계획 제안 없음**: 수동 후속 지시(`o followup`)와 구독 한도 시 1회 자동 전환(`o fallback`)은 있으나, 일반 실패 카드에 대해 총괄이 재시도 계획을 자동 제안하고 원클릭으로 다시 맡기는 흐름은 코드에서 찾지 못했다(`o lead retry`는 카드 재실행이 아니라 상태 불명 메시지의 복구다).
+3. **터미널 총괄 vs 앱 총괄 비교 미실행**: 같은 요청을 터미널 총괄(`skills/o/SKILL.md`)과 앱 총괄(`o lead`)에 맡겼을 때의 계획 품질과 토큰 비용 비교는 아직 수행하지 않았다.
+4. **프로바이더·OS 경계 한계**: OpenCode·Devin은 총괄을 지원하지 않으며([ADR-0015](decisions/0015-opencode.md), [ADR-0016](decisions/0016-devin.md)), 비-Windows 환경의 자손 종료 증명·실제 공급자 검증과 OS 수준 완전 에이전트 격리는 부분 구현·미검증 상태다([ADR-0025](decisions/0025-parallel-handoff.md), [ADR-0030](decisions/0030-macos-owned-worker-observation.md), [ADR-0046](decisions/0046-security-remediation.md), [ADR-0049](decisions/0049-approved-execution-input.md)).
 
-남은 순서:
+## 이전 통합 한계(2026-11-02)의 현재 상태
 
-1. 카드 질문(`o msg … --to lead`)에 앱 총괄이 답하는 연결: 지금은 다음 턴 프롬프트에 실행 상태와 결과 요약만 넣는다.
-2. 총괄 답의 스트리밍 중간 표시, 앱이 꺼진 사이 끊긴 턴의 회수, 실패한 카드의 재시도 계획.
-3. 같은 요청으로 터미널 총괄과 앱 총괄의 계획 품질·토큰을 비교한다.
+2026-11-02 기준 문서에 있던 네 병렬 브랜치(`<개인>-budget`, `-context`, `-office-nextup`, `-pr-review`)는 모두 `test_2`에 통합됐고, 당시 기록된 남은 한계의 현재 상태는 다음과 같다.
 
-O는 계획된 카드를 실행·대기시킨다. 작업 분해와 프로바이더·모델·effort 선택은 총괄 CLI가 제안하고, 사람이 실행을 결정한다.
-
-## 병렬 작업의 통합 상태
-
-네 작업 브랜치는 `<개인>-features`에 merge commit으로 합쳐졌다(goals → pr-review → budget → context → office-nextup). 통합 검토(Codex)의 높은·중간 우선 지적은 같은 브랜치에서 고쳤다.
-
-| 브랜치 | 담당 | 통합 상태 | 통합 때 고친 것 |
+| 항목 | 2026-11-02 기록 | 2026-11-26 현재 (`origin/test_2`) | 근거 경로 |
 |---|---|---|---|
-| `<개인>-budget` | 목표 4 | 병합됨 — `o budget`, `daily-budget` 정책, `card.budget`, 앱 "오늘" 고리 | 주간 창이 초기화된 뒤 이전 창 사용량으로 계속 막던 문제, 자정 이전 기록 없이 당일 창 전환을 놓치던 문제 |
-| `<개인>-context` | 목표 5, `o tokens` | 병합됨 — FTS5 검색·카드 주입·`o context`·`run.context`·`o tokens --compare`·`dispatch --no-context` | 카드의 `o context`를 실행의 프로젝트로 고정(다른 프로젝트·미확정 실행 거부), 주입 조각을 비신뢰 참고 자료 구획에 넣음, 1,500자를 절 전체 상한으로 |
-| `<개인>-office-nextup` | 목표 1–2 | 병합됨 — `o sessions`, `o runs --sessions`, 사무실 세션 보기, 전체 NextUp·추천 | `projects`와 그 아래 링크·정션을 따라가지 않음, `--project`·`--limit`을 세션까지 합친 목록에 적용, 세션 티켓에 O 명령을 내지 않음 |
-| `<개인>-pr-review` | 목표 3, `o review` | 병합됨 — `o review`, 앱 검토 요청, `review.posted` | 검토문을 카드가 못 쓰는 O 폴더에 새 파일로 저장, head·base 커밋 기록과 게시 직전 재확인, task 전체 20,000자 배분, 앱의 깨끗한 에이전트 설정 전달, 검토 카드에는 컨텍스트 주입 안 함 |
+| 컨텍스트 C2 | FTS 진행을 이벤트 개수로만 판단해 재작성 실행의 옛 결과가 남음 | **해소됨** — `context_seen`이 `bytes`·`prefix_hash`를 기록하고 `still_starts_with`로 재작성 시 처음부터 재색인 | `crates/o-core/src/context/mod.rs` |
+| 컨텍스트 C3 | 앱·`o runs`의 색인 갱신이 FTS까지 동기화하지 않음 | **남음** — `store::read_runs`는 `index::ingest`만 호출 | `crates/o-core/src/run/store.rs` |
+| 세션 O2 | 같은 크기 이상으로 통째로 바뀐 transcript를 이어 읽기로 오판 가능 | **남음** — `fold_file`이 `size >= offset`과 `offset - 1`의 `\n`만 확인 | `crates/o-core/src/sessions.rs` |
+| 예산 B3 | 슬롯 대기 뒤 시작하는 카드가 사용량을 재조회하지 않음 | **남음** — `run_detached` 시작 시 1회 `refresh_if_stale`, 카드 루프는 저장 스냅샷(`assess_now`)만 확인 | `crates/o-core/src/run/runner.rs`, `usage/budget.rs` |
+| 토큰 비교 | `o tokens --compare`는 기술 통계이며 통제 실험이 아님 | **유지(설계상)** — 통제 A/B 실행 절차와 성공 기준안을 별도 문서로 분리 | `crates/o-core/src/context/tokens.rs`, [token-ab-plan.md](token-ab-plan.md) |
 
-남은 한계(다음 작업):
+## 토큰 최적화 측정 계약 요약
 
-- 컨텍스트 C2: FTS 진행을 이벤트 개수로만 판단한다. 같은 개수로 다시 쓰인 실행은 옛 결과가 검색에 남는다(재수집 세대 기록 필요).
-- 컨텍스트 C3: 앱·`o runs`의 색인 갱신은 FTS까지 동기화하지 않는다. 같은 실행에서 막 끝난 카드 결과는 다음 dispatch나 `o context`(카드 밖)가 갱신해야 보인다.
-- 세션 O2: 같은 크기이거나 더 커진 파일로 통째로 바뀐 transcript는 캐시가 이어 읽기로 판단해 옛 내용을 보일 수 있다.
-- 예산 B3: 슬롯을 오래 기다린 다음 카드는 사용량을 다시 조회하지 않고 저장된 예산으로 출발한다.
-- 토큰 비교: `o tokens --compare`는 기술 통계다. 예산이 낮춘 실효 effort·성공 여부·같은 작업/커밋을 맞추지 않으므로 그대로 절감률 근거로 쓰지 않는다.
+- `o tokens`는 실행·총괄 기록의 `card.usage`·`card.usage.settled`·`lead.usage`·`lead.usage.settled` 이벤트(`o.db`에 색인한 것)를 정산 투영(`crates/o-core/src/usage/accounting.rs`)해 `input`(캐시 생성 포함 비캐시 입력), `cached`(캐시 읽기), `output`을 집계한다(`crates/o-core/src/context/tokens.rs`). `usage-journal.jsonl`은 정산을 이벤트 전달 전에 보존하는 원본이며, 전달이 끊긴 기록은 `o tokens reconcile`로 복구한다([ADR-0044](decisions/0044-usage-accounting-and-model-selection.md)).
+- 미보고 카드(`unreportedCards`)와 불완전·불명 카드(`incompleteCards`)는 0으로 간주하지 않고 평균과 요약 합계에서 제외해 별도 표시한다. 현재 Codex 카드는 `accounting.rs`의 자손 완전성 제약으로 항상 `complete: false`가 되어 `o tokens --compare` 평균에서 제외되므로, 확정 비교와 탐색적 부분 집계를 구분해 다룬다.
+- `o tokens --compare`는 `normal`(기본 하네스·공유 없음)과 `clean+context`(깨끗한 프로필·실제 컨텍스트 주입 발생) 두 묶음의 기술 통계다. 절감 효과 판정을 위한 통제 절차, 대상 계획 제안, 예상 사용량, 대표님이 정해야 할 성공 기준 선택지는 [token-ab-plan.md](token-ab-plan.md)를 따른다.
 
-## 토큰 최적화 측정 방법
+## 다음 우선순위
 
-비교 대상은 A(평소 프로필·기본 컨텍스트, 공유 선택 주입 없음)와 B(깨끗한 프로필 + 필요한 공유 컨텍스트)다.
-현재 가능한 `--clean` 비교만으로 B 전체가 구현됐다고 간주하지 않는다. 공유 주입 경로를 통합한 뒤 본 비교를 한다.
+1. [token-ab-plan.md](token-ab-plan.md)의 성공 기준(최소 절감률·허용 재작업·반복 횟수)을 대표님이 확정한 뒤, 깨끗한 프로필 + 실제 세션 공유 컨텍스트 주입의 통제 A/B 본 측정을 실행하고 결과를 [token-benchmark.md](token-benchmark.md)에 기록한다.
+2. 남아 있는 코어 경계 한계(컨텍스트 C3, 세션 O2, 예산 B3, Codex 하위 집계·실계정 전환 검증)를 우선순위에 따라 정리한다.
+3. 사용자 흐름 연결을 보강한다: NextUp에서 50개 밖 오래 멈춘 작업 조회와 재개(`o followup`·`o context`) 연결, PR 실시간 상태 동기화, 실패 카드 재시도 계획 제안.
+4. O 카드 내부 서브에이전트의 부모·자식 이벤트 계약과 사무실 트리 시각화를 설계·연결한다.
 
-기록할 항목:
+---
 
-- 실행 식별: A/B, runId, cardId, 프로젝트 시작 커밋, 동일 계획 파일의 해시, 공식 CLI 버전, provider·model·effort.
-- 컨텍스트: 기본 지침 목록/버전, 공유 기록의 고정 시점, 선택한 원본 위치·길이·주입량, clean 점검 결과.
-- 카드 토큰: `card.usage`의 `input`, `cached`, `output`을 카드별로 합산하고, 그 합을 실행별·프로바이더별로 모은다.
-- 결과: `card.end` 상태, 검증 통과/실패, 사람이 고친 내용·재시도 수, 완료 시간, 한도·쿨다운과 측정 누락.
-- 부대 비용: 총괄의 계획 수립, 검색·요약 준비, 실패한 카드와 재작업의 토큰도 별도 기록한다. 카드 합계만으로 전체 비용을 주장하지 않는다.
-
-집계의 근거는 `run/events.rs`, `providers/`, `run/runner.rs`, 양쪽 `snapshot` 구현의 `card.usage`다.
-정규화된 `input`은 캐시 입력을 제외한다. Codex는 보고 입력에서 캐시를 빼고, Claude는 캐시 생성 입력을 input에 더한다.
-Antigravity는 보고된 thinking 토큰을 output에 더한다. 프로바이더 원시 합계를 다시 더해 이중 집계하지 않는다.
-`input + cached`는 전체 입력량, `input + cached + output`은 보고 토큰 합계다. 비용·구독 비율과 같은 수치는 아니다.
-usage 이벤트가 없거나 필드가 누락된 카드는 0 사용으로 단정하지 않고 측정 누락으로 별도 표시한다.
-
-공정한 A/B 실행 순서:
-
-1. 홈 폴더 밖의 승인된 테스트 프로젝트와 정답/검증 기준을 준비하고, 동일 계획을 두 번 실행한다.
-2. 계획의 카드·작업 문구·provider·model·effort·프로젝트 경로를 고정하고, 매 실행 전 파일을 같은 시작 상태로 복원한다.
-3. A는 `o dispatch plan.json`, B는 `o dispatch --clean plan.json`을 바탕으로 실행한다.
-   B의 공유 컨텍스트 활성화 방법은 context 브랜치의 실제 인터페이스를 따른다. 두 계획의 본문은 바꾸지 않는다.
-4. 공유 기록은 A/B 실행 전의 동일한 시점으로 고정하고, 먼저 실행한 쪽의 답·수정·실험 기록이 다음 실행에 들어가지 않게 한다.
-5. `o agents doctor --json`으로 B의 격리를 확인하고, 상위 폴더 지침·Orca 훅의 영향과 A/B 계정의 모델 접근 차이를 기록한다.
-6. 같은 동시성·한도 조건에서 실행한다. 목표 4의 자동 effort는 이 실험에서 고정해 문맥 절감과 섞지 않는다.
-7. 같은 plan의 A→B 쌍에 더해 B→A 순서로 반복해 캐시·시간 영향을 확인하고, 캐시 적중량을 따로 비교한다.
-8. `o events <runId>` 또는 실행의 `events.jsonl`로 집계한다. `o tokens`는 통합 후 이 원본과 대조한 결과만 사용한다.
-
-사전에 합의할 성공 기준:
-
-- 같은 검증 기준을 모두 통과하고 필수 규칙·정확성·결과 범위가 유지될 것; 누락·재작업 증가는 함께 평가할 것.
-- 전체 입력량과 비캐시 입력량의 절감률 `1 - B/A`를 각각 보고하고, A가 0인 지표는 비율을 계산하지 않을 것.
-- 출력·캐시·부대 비용·완료 시간도 함께 공개하고, 측정 누락이 있는 표본으로 확정적인 절감률을 주장하지 않을 것.
-- 허용 재작업/지연, 최소 절감률, 반복 횟수·대상 계획 수는 대표와 팀이 실행 전에 정할 것. 아직 합의된 수치는 없다.
-
-## 작은 다음 단계의 전체 순서
-
-1. 병렬 브랜치의 실제 변경과 ADR 상태를 확인하고, 기록·프로젝트 경계·토큰 집계 계약부터 맞춘다.
-2. clean + 공유 주입 + `o tokens`를 한 계획에 연결해 위 A/B를 실행하고 절감 근거를 남긴다.
-3. 같은 기록을 사용해 예산/effort를 검증한 뒤, NextUP 재개·PR 검토·부모/자식 시각화를 각각 연결한다.
-4. 총괄 설정과 Composer의 실제 전달은 연결됐다(ADR-0008). 카드 질문 응답과 재시도까지 이어 사람이 앱에서 맡기고·확인하고·다시 맡기는 경로를 완성한다.
-
-이 문서 추가의 검증은 경로·구현 근거 확인과 `cargo run --release -p o-cli -- scan --all`이다.
-실제 유료 CLI 실행, A/B 측정, 앱 조작, 병렬 브랜치 통합 검증은 이 문서 작업에서 수행하지 않는다.
+이 문서 갱신은 `origin/test_2`(`291222b`) 코드와 `docs/decisions/`·`docs/reports/`·`docs/ARCHITECTURE.md`·`docs/token-benchmark.md` 대조에 근거한다. 실제 유료 CLI 호출, A/B 측정, 설치 앱 UI 실행은 이 문서 작업에서 수행하지 않았다.

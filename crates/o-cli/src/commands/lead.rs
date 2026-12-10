@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 use std::sync::Arc;
 
-use o_core::agents::clean;
 use o_core::lead::{self, DispatchError, SendRequest};
 use o_core::run::mode::{take_flags, RunMode};
 use o_core::run::plan::ProviderId;
@@ -46,15 +45,14 @@ pub const APPROVE: super::Command = super::Command {
 };
 use o_core::run::yolo;
 use o_core::sys::proc;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::{fail, print_violations, Command};
 
 pub const LEAD: Command = Command {
     name: "lead",
-    usage: "  o lead send --project <폴더>|--overall [--thread T] [--provider claude|codex|agy] [--model M] [--effort E] [--attach <파일>]... [--new] [--manual-dispatch] [--profile project-o|own] [--mode yolo|normal] <메시지|->
+    usage: "  o lead send --project <폴더>|--overall [--thread T] [--provider claude|codex|agy] [--model M] [--effort E] [--attach <파일>]... [--new] [--manual-dispatch] [--mode yolo|normal] <메시지|->
                              총괄에게 메시지, 새 이벤트 JSON 출력
-                             --profile project-o(기본)면 총괄도 O의 깨끗한 프로필로, own이면 평소 CLI 설정으로 실행
                              --mode yolo면 직접 수정 담당 탭이 파일을 고치고 명령을 실행 (주지 않으면 o yolo 설정, ADR-0014)
   o lead models --provider claude|codex|agy  총괄이 쓸 수 있는 모델 목록 JSON (CLI의 공식 목록·별칭)
   o lead show [--project <폴더>|--overall] [--thread T] [--json]  총괄 대화와 열린 탭·프로젝트 목록
@@ -67,8 +65,9 @@ pub const LEAD: Command = Command {
   o lead wake <runId>                      대기 중인 카드 메시지를 현재 총괄에 전달
   o lead retry <runId> <messageId>          불명 메시지를 확인 후 복구
   o lead attach --project <폴더> [--thread T] --name <이름> <파일|->   첨부 저장 (이미지·문서, 10MB까지)
-  o lead dispatch <planId> [--profile project-o|own] [--no-context] [--mode yolo|normal]
-                             제안된 계획을 정책 검사 후 한 번 실행, runId 출력 (--profile은 o dispatch와 같음)
+  o lead dispatch <planId> [--no-context] [--mode yolo|normal]
+                             제안된 계획을 정책 검사 후 한 번 실행, runId 출력
+  o lead forward <제안 id>                 전체 총괄이 제안한 요청을 프로젝트 총괄에게 전달 (사람 전용, ADR-0036)
   o lead decide <승인 id> allow|deny         총괄이 기다리는 작업 하나를 허용하거나 거부 (사람 전용)
   o lead stop [--project <폴더>] [--thread T]  답하는 중인 총괄 중지 (탭·프로젝트·전체)
   o lead stop-all --project <폴더>           이 대화의 총괄과 실행을 모두 중지",
@@ -76,10 +75,10 @@ pub const LEAD: Command = Command {
 };
 
 fn lead_main(home: &Path, args: &[String]) -> i32 {
-    if matches!(args.first().map(String::as_str), Some("close" | "writer"))
-        && (std::env::var_os("O_AGENT_ROLE").is_some_and(|v| !v.is_empty()) || std::env::var_os("O_CARD_ID").is_some_and(|v| !v.is_empty()))
+    if matches!(args.first().map(String::as_str), Some("close" | "writer" | "forward"))
+        && agent_env()
     {
-        eprintln!("에이전트 안에서는 총괄 탭을 닫거나 직접 수정을 맡길 수 없습니다. 사용자가 실행해 주세요.");
+        eprintln!("에이전트 안에서는 총괄 탭을 닫거나 직접 수정을 맡기거나 요청을 전달할 수 없습니다. 사용자가 실행해 주세요.");
         return 2;
     }
     let rest = args.get(1..).unwrap_or_default();
@@ -95,10 +94,11 @@ fn lead_main(home: &Path, args: &[String]) -> i32 {
         Some("retry") => retry(home, rest),
         Some("attach") => attach(home, rest),
         Some("dispatch") => dispatch(home, rest),
+        Some("forward") => forward(home, rest),
         Some("decide") => decide(home, rest),
         Some("stop") => stop(home, rest),
         Some("stop-all") => stop_all(home, rest),
-        Some("models") => models(rest),
+        Some("models") => models(home, rest),
         _ => fail(LEAD.usage),
     }
 }
@@ -120,7 +120,7 @@ fn retry(home: &Path, args: &[String]) -> i32 {
 }
 
 fn log_page(home: &Path, args: &[String]) -> i32 {
-    if std::env::var_os("O_AGENT_ROLE").is_some_and(|v| !v.is_empty()) || std::env::var_os("O_CARD_ID").is_some_and(|v| !v.is_empty()) {
+    if agent_env() {
         return fail("원본 로그는 사람만 읽을 수 있습니다");
     }
     let [flag, project, run, hash, offset] = args else { return fail("o lead log-page --project <폴더> <runId> <SHA-256|-> <바이트 위치>가 필요합니다") };
@@ -141,15 +141,16 @@ fn note(home: &Path, args: &[String]) -> i32 {
     }
 }
 
-fn models(args: &[String]) -> i32 {
+fn models(home: &Path, args: &[String]) -> i32 {
     let a = match parse(args) {
         Ok(a) => a,
         Err(e) => return fail(&e),
     };
     let Some(provider) = a.provider.as_deref().and_then(ProviderId::parse) else { return fail("--provider claude|codex|agy가 필요합니다") };
-    match o_core::providers::lead_models(provider) {
-        Ok(models) => {
-            println!("{}", json!({ "provider": provider, "models": models }));
+    let cwd = a.project.as_deref().map(std::path::PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+    match o_core::providers::models::catalog(home, provider, &cwd, a.refresh) {
+        Ok(catalog) => {
+            println!("{}", json!(catalog));
             0
         }
         Err(e) => fail(&e),
@@ -170,11 +171,12 @@ struct Args {
     manual_dispatch: bool,
     /// `--overall`: the overall lead (ADR-0032), whose folder is the projects root.
     overall: bool,
-    /// The profile and context choice (`run::mode::take_flags`, ADR-0013).
+    /// The context choice (`run::mode::take_flags`); `--profile`/`--clean` are refused (ADR-0052).
     mode: RunMode,
     /// `--mode yolo|normal` (ADR-0014); none: the saved switch.
     yolo: Option<bool>,
     json: bool,
+    refresh: bool,
     words: Vec<String>,
 }
 
@@ -197,6 +199,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--manual-dispatch" => out.manual_dispatch = true,
             "--overall" => out.overall = true,
             "--json" => out.json = true,
+            "--refresh" => out.refresh = true,
             other if other.starts_with("--") => return Err(format!("알 수 없는 인자: {other}")),
             other => out.words.push(other.to_string()),
         }
@@ -220,18 +223,35 @@ fn forward_start(thread_id: &str, index: usize) -> std::io::Result<()> {
     proc::spawn_detached(Process::new(std::env::current_exe()?).args(["_lead-forward", thread_id, &index.to_string()])).map(|_| ())
 }
 
+fn run_start(run_id: &str, input: &o_core::run::input::RunInput) -> std::io::Result<()> {
+    o_core::run::input::spawn(Process::new(std::env::current_exe()?).args(["_run-approved", run_id]), input)
+}
+
+use super::inside_agent as agent_env;
+
+/// `o lead forward <proposalId>`: the person sends the overall lead's proposed requests on (ADR-0036).
+fn forward(home: &Path, args: &[String]) -> i32 {
+    let [proposal_id] = args else { return fail("o lead forward <제안 id>가 필요합니다") };
+    match lead::overall::send_on(home, proposal_id, &forward_start) {
+        Ok(events) => { println!("{}", json!({ "events": events })); 0 }
+        Err(e) => fail(&e),
+    }
+}
+
 /// `o _lead-forward <threadId> <n>`: sends the overall thread's n-th request to its project's
-/// lead (`lead::overall::forward`). Started by O after an overall turn, never by an agent.
+/// lead (`lead::overall::forward`) and has the overall lead review the plan it makes. Started by
+/// O after the person sends a proposal on, or after a review asks for a revision; never by an agent.
 pub const FORWARD: Command = Command {
     name: "_lead-forward",
     usage: "",
     run: |home, args| {
-        if std::env::var_os("O_AGENT_ROLE").is_some_and(|v| !v.is_empty()) || std::env::var_os("O_CARD_ID").is_some_and(|v| !v.is_empty()) {
+        if agent_env() {
             return fail("요청 전달은 O만 시작합니다");
         }
         let [thread_id, index] = args else { return fail("o _lead-forward <threadId> <번호>") };
         let Ok(index) = index.parse() else { return fail("번호가 올바르지 않습니다") };
-        match lead::overall::forward(home, thread_id, index, &official_command) {
+        let starts = lead::overall::Starts { run: &run_start, forward: &forward_start };
+        match lead::overall::forward(home, thread_id, index, &official_command, &starts) {
             Ok(events) => { println!("{}", json!({ "events": events })); 0 }
             Err(e) => fail(&e),
         }
@@ -268,7 +288,6 @@ fn send(home: &Path, args: &[String]) -> i32 {
     } else {
         a.words.join(" ")
     };
-    let root = a.mode.clean().then(clean::default_root);
     let mut req = SendRequest {
         project,
         thread: a.thread.as_deref(),
@@ -278,10 +297,10 @@ fn send(home: &Path, args: &[String]) -> i32 {
         text: &text,
         attach: &a.attach,
         fresh: a.fresh,
-        clean: root.as_deref(),
         yolo: yolo::resolve(home, a.yolo),
     };
     if let Err(e) = lead::check_request(home, &req) { return fail(&e); }
+    o_core::providers::models::refresh_workers(home, Path::new(project));
     let thread = match lead::select_thread(home, project, req.thread, req.fresh) {
         Ok(thread) => thread,
         Err(e) => return fail(&e),
@@ -289,16 +308,12 @@ fn send(home: &Path, args: &[String]) -> i32 {
     req.thread = Some(&thread);
     req.fresh = false;
     let spawner: Arc<Spawner> = Arc::new(official_command);
-    let start = |run_id: &str| -> std::io::Result<()> {
-        proc::spawn_detached(Process::new(std::env::current_exe()?).args(["_run", run_id])).map(|_| ())
+    let resume = |run_id: &str, input: &o_core::run::input::RunInput| -> std::io::Result<()> {
+        o_core::run::input::spawn(Process::new(std::env::current_exe()?).args(["_followup-approved", run_id]), input)
     };
-    let resume = |run_id: &str| -> std::io::Result<()> {
-        proc::spawn_detached(Process::new(std::env::current_exe()?).args(["_followup", run_id])).map(|_| ())
-    };
-    let result = if a.manual_dispatch { lead::send_with_followups(home, &req, spawner.as_ref(), &resume) } else { lead::send_with_autorun_and_followups(home, &req, spawner.as_ref(), &start, &resume) };
+    let result = if a.manual_dispatch { lead::send_with_followups(home, &req, spawner.as_ref(), &resume) } else { lead::send_with_autorun_and_followups(home, &req, spawner.as_ref(), &run_start, &resume) };
     match result {
         Ok(events) => {
-            lead::overall::pass_on(home, &thread, &events, &forward_start);
             // A turn that ended in lead.error is still on record: the events say what happened.
             println!("{}", json!({ "threadId": thread, "events": events }));
             0
@@ -420,17 +435,22 @@ fn attach(home: &Path, args: &[String]) -> i32 {
 }
 
 fn dispatch(home: &Path, args: &[String]) -> i32 {
-    let a = match parse(args) {
+    let expected = if args.iter().any(|arg| arg == "--expected-plan") {
+        match stdin_bytes().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())) {
+            Ok(plan) => Some(plan), Err(error) => return fail(&error),
+        }
+    } else { None };
+    let args: Vec<_> = args.iter().filter(|arg| *arg != "--expected-plan").cloned().collect();
+    let a = match parse(&args) {
         Ok(a) => a,
         Err(e) => return fail(&e),
     };
-    let [plan_id] = a.words.as_slice() else { return fail("o lead dispatch <planId> [--profile project-o|own]") };
-    let start = |run_id: &str| -> std::io::Result<()> {
-        let exe = std::env::current_exe()?;
-        proc::spawn_detached(Process::new(exe).args(["_run", run_id])).map(|_| ())
-    };
+    let [plan_id] = a.words.as_slice() else { return fail("o lead dispatch <planId> [--no-context] [--mode yolo|normal]") };
     let mode = RunMode { yolo: yolo::resolve(home, a.yolo), ..a.mode };
-    match lead::dispatch(home, plan_id, mode, &start) {
+    if expected.is_some() && (a.yolo.is_none() || mode.yolo != yolo::read_enabled(home)) {
+        return fail("화면에서 확인한 실행 모드와 현재 설정이 다릅니다. 다시 확인해 주세요");
+    }
+    match lead::dispatch(home, plan_id, mode, expected.as_ref(), &run_start) {
         Ok(done) => {
             println!("{}", json!(done));
             0

@@ -2,11 +2,11 @@ import { Bot, GitPullRequest, LoaderCircle, X } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
 import type { CardView } from "../../../../src/core/snapshot.ts";
-import { PR_SELECTOR, backend } from "../../platform/backend/index.ts";
-import { useSettings } from "../../data/settings.ts";
+import { PR_SELECTOR, currentBackend } from "../../platform/backend/index.ts";
+import { errorText } from "../../lib/format.ts";
 
 /** The same machine side App.tsx uses: the recorded demo answers with a fixed refusal. */
-const api = backend(new URLSearchParams(window.location.search).get("source") === "demo");
+const api = currentBackend();
 
 /** A card `o review` started (id and label as crates/o-core/src/review.rs sets them). */
 export function isReviewCard(card: CardView): boolean {
@@ -18,15 +18,13 @@ type Status = { kind: "idle" } | { kind: "busy" } | { kind: "ok" | "error"; text
 /** Asks for one review and keeps what came back for the person to read. */
 function useReviewRequest(project: string) {
   const [status, setStatus] = useState<Status>({ kind: "idle" });
-  // Settings → 깨끗한 에이전트: the review card runs on the same profile as the rest of the app.
-  const { clean } = useSettings();
   const request = async (pr: string) => {
     setStatus({ kind: "busy" });
     try {
-      const started = await api.review(project, pr, clean);
+      const started = await api.review(project, pr);
       setStatus({ kind: started.ok ? "ok" : "error", text: started.message });
     } catch (e) {
-      setStatus({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+      setStatus({ kind: "error", text: errorText(e) });
     }
   };
   return { status, request };
