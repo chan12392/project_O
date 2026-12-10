@@ -1,7 +1,7 @@
 //! 정리 (ADR-0054): merged work branches and worktrees that finished work left behind, found and
 //! removed the way O_harness does it (branch_sweep, workers_cleanup, orca_cleanup).
 //!
-//! - A **worktree** goes when it is a linked worktree, clean, unused for two hours, not on a
+//! - A **worktree** goes when it is a linked worktree, clean, unused for an hour, not on a
 //!   protected or personal branch, not a live O run's checkout, and its commit is already in a
 //!   merge target (origin's default branch, test_2, test_1 or staging) or is the head of a merged
 //!   pull request. Ignored files git would delete with it (other than build output and the
@@ -27,8 +27,8 @@ use crate::sys::proc;
 
 /// A branch touched within the hour may be about to get a worktree.
 pub const BRANCH_IDLE_SECS: u64 = 3600;
-/// A worktree whose HEAD moved within two hours may still be in use.
-pub const WORKTREE_IDLE_SECS: u64 = 2 * 3600;
+/// A worktree whose HEAD moved within the hour may still be in use.
+pub const WORKTREE_IDLE_SECS: u64 = 3600;
 /// Besides origin's default branch, work merged into these counts as merged.
 const MERGE_BRANCHES: [&str; 3] = ["origin/test_2", "origin/test_1", "origin/staging"];
 /// Long-lived branches that are never swept, besides the protected and personal ones.
@@ -97,6 +97,9 @@ pub struct Report {
     /// The folder this run moved files and bundles into, when it did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archive: Option<String>,
+    /// The `delete` folder the archive went into, when this sweep had to make it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made_delete_folder: Option<String>,
 }
 
 fn git_command(dir: &Path, args: &[&str]) -> Command {
@@ -206,10 +209,12 @@ pub fn keep_worthy_ignored(path: &Path) -> Result<Vec<String>, String> {
 }
 
 /// The archive folder: Desktop/delete/project_O-sweep-<time>, or beside O's state folder when
-/// there is no Desktop. Made when first needed.
+/// there is no Desktop. Made when first needed; a `delete` folder that wasn't there is made too and
+/// named in the report.
 pub struct Archive {
     root: PathBuf,
     made: bool,
+    made_base: bool,
 }
 
 impl Archive {
@@ -222,7 +227,7 @@ impl Archive {
             home.with_file_name(format!("{name}-archive"))
         };
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        Archive { root: base.join(format!("project_O-sweep-{stamp}")), made: false }
+        Archive { root: base.join(format!("project_O-sweep-{stamp}")), made: false, made_base: false }
     }
     fn folder(&mut self, name: &str) -> Result<PathBuf, String> {
         let mut target = self.root.join(name);
@@ -231,12 +236,19 @@ impl Archive {
             target = self.root.join(format!("{name}.{n}"));
             n += 1;
         }
+        if !self.made && self.root.parent().is_some_and(|base| !base.exists()) {
+            self.made_base = true;
+        }
         fs::create_dir_all(&target).map_err(|e| format!("보관 폴더를 만들지 못했습니다: {e}"))?;
         self.made = true;
         Ok(target)
     }
     pub fn used(&self) -> Option<String> {
         self.made.then(|| self.root.to_string_lossy().into_owned())
+    }
+    /// The `delete` folder, when this archive had to make it.
+    pub fn made_base(&self) -> Option<String> {
+        self.made_base.then(|| self.root.parent().map(|p| p.to_string_lossy().into_owned())).flatten()
     }
 }
 
@@ -495,7 +507,7 @@ pub fn known_repos(home: &Path) -> Vec<PathBuf> {
 pub fn run(home: &Path, repos: &[PathBuf], apply: bool) -> Report {
     let mut archive = Archive::new(home);
     let reports = repos.iter().map(|repo| sweep_repo(home, repo, apply, &mut archive)).collect();
-    Report { applied: apply, repos: reports, archive: archive.used() }
+    Report { applied: apply, repos: reports, archive: archive.used(), made_delete_folder: archive.made_base() }
 }
 
 /// Drops one local branch after saving the commits origin lacks as a verified bundle, with a
@@ -526,6 +538,9 @@ pub fn archive_branch(home: &Path, repo: &Path, branch: &str) -> Result<serde_js
     }
     delete_branch(repo, branch, &tip)?;
     result["archive"] = serde_json::json!(archive.used());
+    if let Some(made) = archive.made_base() {
+        result["madeDeleteFolder"] = serde_json::json!(made);
+    }
     Ok(result)
 }
 

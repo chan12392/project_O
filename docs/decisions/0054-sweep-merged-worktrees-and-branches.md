@@ -24,7 +24,7 @@
 
 - 잠기지 않았고, 보호·개인·장기 브랜치(`main`·`master`·`staging`·`develop`)가 아니다.
 - 살아 있는 O 실행의 카드 워크트리(`<상태 폴더>-worktrees/<runId>/…`)가 아니다.
-- 변경이 없고, HEAD가 2시간 넘게 움직이지 않았고, 병합되었다.
+- 변경이 없고, HEAD가 1시간 넘게 움직이지 않았고, 병합되었다(2026-12-11 개정: 2시간 → 1시간).
 - 무시된 파일 중 빌드 결과·캐시(`node_modules`, `target`, `.grafly` 등 정해진 목록)가 아닌 것은 지우기 전에 보관 폴더로 옮긴다. 미리 보기에서는 옮길 파일 수를 보여 준다.
 - `git worktree remove` 뒤 그 브랜치를 끝 커밋이 같을 때만 지운다(`update-ref -d <ref> <tip>`). 폴더가 이미 없는 워크트리는 기록만 정리한다(`worktree prune`).
 
@@ -36,7 +36,7 @@
 
 ### 보관 폴더
 
-`~/Desktop/delete/project_O-sweep-<시각>`(바탕화면이 없으면 상태 폴더 옆 `project_O-archive`). 필요할 때만 만든다.
+`~/Desktop/delete/project_O-sweep-<시각>`(바탕화면이 없으면 상태 폴더 옆 `project_O-archive`). 필요할 때만 만들고, `delete` 폴더가 없었으면 만든 뒤 그 경로를 출력에 알린다(2026-12-11 개정).
 
 ### 실행 주체
 

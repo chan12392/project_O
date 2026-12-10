@@ -12,9 +12,9 @@ pub const SWEEP: Command = Command {
     name: "sweep",
     usage: "  o sweep [--apply] [--repo <폴더>] [--json]
                              병합이 끝난 워크트리와 로컬 브랜치 정리 (기본 미리 보기, --apply로 실행 — ADR-0054)
-                             워크트리: 깨끗하고 2시간 넘게 쉬었고 test_2·test_1·병합된 PR에 들어간 것
+                             워크트리: 깨끗하고 1시간 넘게 쉬었고 test_2·test_1·병합된 PR에 들어간 것
                              브랜치: origin에서 지워졌고 1시간 넘게 쉬었고 병합된 것 (보호·개인 브랜치 제외)
-                             무시된 파일 중 지워도 되는 것(빌드 결과 등) 밖은 바탕화면 delete 폴더에 먼저 옮김
+                             무시된 파일 중 지워도 되는 것(빌드 결과 등) 밖은 delete 폴더에 먼저 옮김 (없으면 만들고 경로 안내)
                              --repo를 빼면 O에 등록된 프로젝트 저장소 전체, 없으면 현재 폴더의 저장소
   o sweep --archive <브랜치> [--repo <폴더>]
                              병합되지 않은 브랜치의 커밋을 묶음 파일로 보관한 뒤 지움 (사람만)",
@@ -65,6 +65,9 @@ fn sweep_main(home: &Path, args: &[String]) -> i32 {
                     match result.get("bundle").and_then(|b| b.as_str()) {
                         Some(bundle) => println!("{branch} 지움 — 커밋 {}개를 보관: {bundle}", result["commits"]),
                         None => println!("{branch} 지움 — origin에 없는 커밋이 없어 보관하지 않았습니다"),
+                    }
+                    if let Some(made) = result.get("madeDeleteFolder").and_then(|m| m.as_str()) {
+                        println!("delete 폴더가 없어 새로 만들었습니다: {made}");
                     }
                 }
                 0
@@ -134,6 +137,9 @@ fn print_report(report: &sweep::Report) {
     }
     if let Some(archive) = &report.archive {
         println!("보관 폴더: {archive}");
+        if let Some(made) = &report.made_delete_folder {
+            println!("delete 폴더가 없어 새로 만들었습니다: {made}");
+        }
     }
     if !report.applied && acted > 0 {
         println!("미리 보기입니다. 실제로 지우려면 o sweep --apply");
