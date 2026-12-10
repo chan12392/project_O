@@ -30,6 +30,7 @@ pub mod run;
 pub mod schedule;
 pub mod sessions;
 pub mod skills;
+pub mod sweep;
 pub mod sys;
 pub mod term;
 pub mod usage;

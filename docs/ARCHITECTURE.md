@@ -45,6 +45,7 @@
 | `review.rs` | | `o review`: PR을 gh로 읽어 검토 카드 하나로 실행(ADR-0006) |
 | `sessions.rs` | | 이 PC의 Claude Code 세션을 실행처럼 읽기(읽기 전용) |
 | `projects.rs` | | 앱 왼쪽 목록의 프로젝트(ADR-0009): 프로젝트 루트(기본 `~/.project_o/project`)의 하위 폴더, 그 `test` 묶음, 등록한 폴더(`projects.json`). 등록은 `policy::check_project`와 같은 검사 |
+| `sweep.rs` | | `o sweep`(ADR-0054): 병합되고 쉰 워크트리·로컬 브랜치 미리 보기와 정리, 지우기 전 보관, 병합되지 않은 브랜치의 묶음 보관 |
 | `sys/` | `proc` `pty` `resolve` `js` `mirror` `agent_job` `win_launch` | 프로세스·Job Object·Windows ConPTY, 셸 없이 CLI 찾기, JS와 같은 시각·문자열 형식, 거울 동기화, 카드·총괄의 이름 있는 작업 개체와 그 안인지의 판정(`agent_job`, ADR-0043) |
 
 Antigravity 총괄은 사람이 쓰는 터미널이며, 기본 꺼짐인 작업 에이전트는 동의 후 터미널 카드로 실행한다. `o agy`로 설정하고 `o term`으로 세션을 다룬다(ADR-0042).

@@ -18,7 +18,7 @@
 - 각자 자기 개인 브랜치에서 작업한다. 개인 브랜치에서 한 단계 더 갈라진 작업 브랜치(브랜치의 브랜치)를 허용한다.
   - 이름: `<개인 브랜치>-<주제>` (예: `yongwoo-session-resume`). 작업 브랜치에서 다시 가지를 치지 않는다.
   - `/`로 나누지 않는 이유: git은 `younchan` 브랜치가 있으면 `younchan/<주제>`를 만들 수 없다.
-  - 사람마다 동시에 살아 있는 작업 브랜치는 최대 3개. 병합하면 바로 삭제한다.
+  - 사람마다 동시에 살아 있는 작업 브랜치는 최대 3개. 병합하면 바로 삭제한다. 병합되고 쉰 로컬 브랜치·워크트리는 `o sweep`(미리 보기)과 `o sweep --apply`(사람)로 정리한다(ADR-0054).
 - 상대의 개인 브랜치·작업 브랜치에 커밋하지 않는다.
 - 개인 브랜치 목록은 `crates/o-guard/src/hook.rs`의 `PERSONAL_BRANCHES`와 `.github/workflows/branch-flow.yml`에 함께 적혀 있다. 대표 GitHub 계정은 `crates/o-guard/src/rules.rs`의 `OWNER`와 `.github/workflows/merge-guard.yml`에 함께 적혀 있다. 바꿀 때 두 곳을 같이 고친다.
 
