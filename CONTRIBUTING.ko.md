@@ -13,7 +13,7 @@ project_O는 작은 팀이 쓰는 개인 프로젝트다. 버그 제보와 PR을
 
 ## 개발 환경
 
-Windows, Rust(stable), Node.js 22.18 이상. macOS(Apple Silicon)는 실험 단계다([README](README.ko.md#쓰기-전에)).
+Windows, Rust(stable), Node.js 22.18 이상. macOS(Apple Silicon)는 실험 단계다([레퍼런스](docs/REFERENCE.ko.md#쓰기-전에)).
 
 ### `o` 설치 (먼저)
 
