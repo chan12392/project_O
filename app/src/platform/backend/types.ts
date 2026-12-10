@@ -274,7 +274,7 @@ export interface Backend {
 
   /** Antigravity worker consent and the always-shown policy notice (`o agy --json`). */
   agyGet(): Promise<AgyReport>;
-  /** One consent change (`o agy --workers on --ack …`); enabling workers without `ack` rejects. */
+  /** One setting change (`o agy --workers on|off …`, ADR-0055). */
   agySet(change: AgyChange): Promise<AgyReport>;
   /** Opens a lead terminal for `provider` in `project` (and `thread`); the person types in it (`o term open`). */
   termOpen(request: TermOpenRequest): Promise<TermSession>;
@@ -402,14 +402,14 @@ export interface LeadDispatched {
 /** Antigravity worker consent as `o agy --json` reports it; `notice` is always shown with the switch (ADR-0042 §6). */
 export interface AgyReport {
   workers: boolean;
-  /** When consent was last given; null while workers are off (the report drops it then). */
+  /** When workers were last turned on; null while off or never switched (on by default, ADR-0055). */
   acknowledgedAt: string | null;
   /** A card's task paste waits for the person's "붙여넣기 승인" before it goes in (on by default). */
   confirmPaste: boolean;
   notice: { quotes: string[]; links: { label: string; url: string }[]; warning: string };
 }
 
-/** One `o agy` change; `--workers on` is refused without `ack: true` in the same call. */
+/** One `o agy` change; `ack` is accepted but no longer needed (ADR-0055). */
 export interface AgyChange {
   workers?: boolean;
   ack?: boolean;

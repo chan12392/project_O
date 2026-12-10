@@ -163,9 +163,10 @@ fn agy_card_never_launches() {
     let called = Arc::new(AtomicBool::new(false));
     let flag = called.clone();
     let spawner: Arc<Spawner> = Arc::new(move |_, _| { flag.store(true, Ordering::SeqCst); Err(std::io::Error::other("unexpected launch")) });
+    o_core::agents::agy::set(&home, o_core::agents::agy::Change { workers: Some(false), ..Default::default() }).unwrap();
     create_run(&home, "agy-off", &p).unwrap();
     assert_eq!(run_plan(&home, "agy-off", &p, spawner).unwrap(), CardStatus::Failed);
-    assert!(read_events(&home, "agy-off").iter().any(|event| matches!(event, OEvent::CardEnd { result: Some(text), .. } if text.contains("o agy --workers on --ack"))));
+    assert!(read_events(&home, "agy-off").iter().any(|event| matches!(event, OEvent::CardEnd { result: Some(text), .. } if text.contains("o agy --workers on"))));
     assert!(!called.load(Ordering::SeqCst));
     assert!(o_core::term::list(&home).unwrap().is_empty());
 }

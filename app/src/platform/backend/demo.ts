@@ -61,7 +61,7 @@ const AGY_NOTICE: AgyReport["notice"] = {
   ],
   warning: "O가 agy 터미널에 글을 자동으로 넣는 것은 제3자 앱이 agy를 다루는 것으로 볼 수 있습니다. 계정 정지·해지의 위험은 이 PC에 로그인한 Google 계정이 집니다. 기업 계약은 조건이 다를 수 있습니다.",
 };
-let demoAgy: AgyState = { workers: false, acknowledgedAt: null, confirmPaste: true };
+let demoAgy: AgyState = { workers: true, acknowledgedAt: null, confirmPaste: true };
 const agyReport = (): AgyReport => ({ ...demoAgy, notice: AGY_NOTICE });
 
 /** A fake terminal session for the preview: it prints a short banner and echoes what is typed. */

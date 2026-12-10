@@ -1,6 +1,6 @@
 # 제품 목표와 현재 상태
 
-> 2026-11-11 갱신: Antigravity의 창 없는 실행·예약 실행·자동 조회는 공급자 정책에 따라 보류 상태를 유지한다([ADR-0020](decisions/0020-antigravity-policy.md)). 다만 [ADR-0042 §3](decisions/0042-terminal-agents.md)에 따라 총괄은 사람이 직접 쓰는 터미널로, 작업 에이전트는 기본 꺼짐 상태에서 사람이 약관 확인 후 `o agy --workers on --ack`로 켠 경우에만 터미널 카드로 실행한다.
+> 2026-11-11 갱신: Antigravity의 창 없는 실행·예약 실행·자동 조회는 공급자 정책에 따라 보류 상태를 유지한다([ADR-0020](decisions/0020-antigravity-policy.md)). 다만 [ADR-0042 §3](decisions/0042-terminal-agents.md)에 따라 총괄은 사람이 직접 쓰는 터미널로, 작업 에이전트는 기본 켜짐으로 터미널 카드로 실행한다(2026-12-11, [ADR-0055](decisions/0055-antigravity-workers-on-by-default.md)).
 
 > 2026-12-10 ADR-0052: project_O 프로필(`--profile`·`--clean`, `o agents doctor|login|setup`)을 없앴다. 모든 실행은 각 CLI의 평소 설정을 쓰며, 아래의 깨끗한 프로필·Codex 샌드박스 점검 서술은 그 이전 기록이다([ADR-0052](decisions/0052-remove-project-o-profile.md)).
 

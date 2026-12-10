@@ -128,16 +128,14 @@ test("composerAgentChoices lists Antigravity as the terminal lead, not a chat le
   assert.match(uninstalled?.hint ?? "", /설치되지 않았습니다/);
 });
 
-test("agyApply requires the acknowledgement to enable workers", () => {
+test("agyApply switches workers without an acknowledgement step (ADR-0055)", () => {
   const off: AgyState = { workers: false, acknowledgedAt: null, confirmPaste: true };
-  assert.equal(typeof agyApply(off, { workers: true }, "2026-01-01T00:00:00.000Z"), "string");
-  const on = agyApply(off, { workers: true, ack: true }, "2026-01-01T00:00:00.000Z");
+  const on = agyApply(off, { workers: true }, "2026-01-01T00:00:00.000Z");
   assert.deepEqual(on, { workers: true, acknowledgedAt: "2026-01-01T00:00:00.000Z", confirmPaste: true });
-  // Turning off forgets the acknowledgement; enabling again asks again.
+  // Turning off forgets when they were turned on.
   const back = agyApply(on as AgyState, { workers: false }, "2026-01-02T00:00:00.000Z");
   assert.deepEqual(back, { workers: false, acknowledgedAt: null, confirmPaste: true });
-  assert.equal(typeof agyApply(back as AgyState, { workers: true }, "2026-01-03T00:00:00.000Z"), "string");
-  // confirmPaste changes alone never need the acknowledgement.
+  // confirmPaste changes alone leave workers as they are.
   assert.deepEqual(agyApply(off, { confirmPaste: false }, "t"), { workers: false, acknowledgedAt: null, confirmPaste: false });
 });
 

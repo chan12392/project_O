@@ -48,7 +48,7 @@
 | `sweep.rs` | | `o sweep`(ADR-0054): 병합되고 쉰 워크트리·로컬 브랜치 미리 보기와 정리, 지우기 전 보관, 병합되지 않은 브랜치의 묶음 보관 |
 | `sys/` | `proc` `pty` `resolve` `js` `mirror` `agent_job` `win_launch` | 프로세스·Job Object·Windows ConPTY, 셸 없이 CLI 찾기, JS와 같은 시각·문자열 형식, 거울 동기화, 카드·총괄의 이름 있는 작업 개체와 그 안인지의 판정(`agent_job`, ADR-0043) |
 
-Antigravity 총괄은 사람이 쓰는 터미널이며, 기본 꺼짐인 작업 에이전트는 동의 후 터미널 카드로 실행한다. `o agy`로 설정하고 `o term`으로 세션을 다룬다(ADR-0042).
+Antigravity 총괄은 사람이 쓰는 터미널이며, 작업 에이전트는 기본 켜짐으로 터미널 카드로 실행한다. `o agy`로 설정하고 `o term`으로 세션을 다룬다(ADR-0042, ADR-0055).
 
 순수 모듈(`run::plan`, `run::events`, `run::snapshot`, `policy`, 각 프로바이더의 스트림 해석)은 파일·프로세스를 건드리지 않는다.
 

@@ -182,7 +182,7 @@ fn antigravity_requires_the_worker_setting() {
     use o_core::policy::check_plan_in;
     let checked = check_plan_in(&plan(vec![code_card(), design_card()]), &ctx());
     assert!(checked.plan.is_none());
-    assert!(checked.violations.iter().any(|v| v.rule == "provider-terms" && v.card_id.as_deref() == Some("design") && v.message.contains("o agy --workers on --ack")));
+    assert!(checked.violations.iter().any(|v| v.rule == "provider-terms" && v.card_id.as_deref() == Some("design") && v.message.contains("o agy --workers on")));
     let mut enabled = ctx();
     enabled.agy_workers_allowed = true;
     assert!(check_plan_in(&plan(vec![code_card(), design_card()]), &enabled).plan.is_some());

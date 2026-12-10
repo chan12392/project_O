@@ -107,6 +107,7 @@ ADR-0020의 "총괄·카드·예약의 Antigravity 실행 중단"을 아래로 �
 
 - 바꾸기: `o agy --workers on --ack` / `o agy --workers off` / `o agy --confirm-paste on|off`, Tauri `agy_set({ workers?, ack?, confirmPaste? })`. 개발 서버에는 없음 — 앱과 `o` 명령에서만 가능하다. 답은 위 보고서다.
 - `workers: true`는 같은 요청에 `ack: true`가 있을 때만 받는다. 끄면 `acknowledgedAt`을 지운다(다시 켤 때 다시 동의).
+- 개정(2026-12-11, ADR-0055): 작업 에이전트는 기본 켜짐이고 `ack` 없이 켜고 끈다. `acknowledgedAt`은 마지막으로 켠 시각이다.
 - 에이전트 환경(`O_AGENT_ROLE`·`O_CARD_ID`)에서는 바꾸기를 거절한다. 읽기는 된다.
 
 **터미널 세션** — `o term …`, Tauri `term_*`, `/api/term/*`

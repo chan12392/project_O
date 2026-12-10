@@ -11,12 +11,12 @@ fn consent_and_agent_boundary() {
     let _ = std::fs::remove_dir_all(&base);
     let read = o(&base, &["agy", "--json"], "card");
     let value: serde_json::Value = serde_json::from_slice(&read.stdout).unwrap();
-    assert_eq!(value["workers"], false);
+    assert_eq!(value["workers"], true, "on by default (ADR-0055)");
     assert_eq!(value["confirmPaste"], true);
     assert_eq!(value["notice"]["quotes"].as_array().unwrap().len(), 3);
-    assert!(!o(&base, &["agy", "--workers", "on"], "").status.success());
-    assert!(!o(&base, &["agy", "--workers", "on", "--ack"], "card").status.success());
-    let enabled = o(&base, &["agy", "--workers", "on", "--ack", "--json"], "");
+    assert!(!o(&base, &["agy", "--workers", "off"], "card").status.success(), "cards cannot change the setting");
+    assert!(o(&base, &["agy", "--workers", "off"], "").status.success());
+    let enabled = o(&base, &["agy", "--workers", "on", "--json"], "");
     assert!(enabled.status.success(), "{}", String::from_utf8_lossy(&enabled.stderr));
     let value: serde_json::Value = serde_json::from_slice(&enabled.stdout).unwrap();
     assert_eq!(value["workers"], true);

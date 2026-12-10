@@ -206,14 +206,13 @@ function useBilling(api: Backend) {
 
 /**
  * Antigravity (ADR-0042): the terminal lead is always on — the person talks in its official
- * terminal themselves. Cards through O's worker paste count as third-party handling, so the
- * switch stays off until the policy acknowledgement is ticked; `o agy` enforces the same.
+ * terminal themselves. Worker cards are on by default (ADR-0055); the provider notice stays
+ * beside the switch because O's worker paste can count as third-party handling.
  */
 function AgyRows({ api }: { api: Backend }) {
   const [report, setReport] = useState<AgyReport>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [ack, setAck] = useState(false);
   useEffect(() => {
     void api.agyGet().then(setReport, (e) => setError(`읽지 못했습니다: ${errorText(e)}`));
   }, [api]);
@@ -222,7 +221,6 @@ function AgyRows({ api }: { api: Backend }) {
     try {
       setReport(await api.agySet(change));
       setError("");
-      if (change.workers === true) setAck(false);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -266,14 +264,6 @@ function AgyRows({ api }: { api: Backend }) {
         description={
           <>
             켜면 계획이 Antigravity 작업카드를 만들 수 있습니다. "붙여넣기 전에 확인"이 켜져 있으면 작업 내용을 터미널에 붙여넣을 때마다 사람이 승인하고, 꺼져 있으면 터미널이 준비되면 O가 한 번 자동으로 붙여넣습니다. 끄면 카드를 만들지 않습니다.
-            {!report?.workers && (
-              <span className="mt-2 flex items-start gap-2">
-                <input id="agy-ack" type="checkbox" checked={ack} disabled={!report || busy} onChange={(e) => setAck(e.target.checked)} className="mt-0.5 accent-primary" />
-                <label htmlFor="agy-ack" className="text-foreground">
-                  정책과 약관을 읽었고 내 계정으로 사용하는 것에 동의합니다
-                </label>
-              </span>
-            )}
             {notice && (
               <span className="mt-2 block rounded-md border px-3 py-2.5 text-xs">
                 {notice.quotes.map((quote, i) => (
@@ -291,7 +281,7 @@ function AgyRows({ api }: { api: Backend }) {
                 <span className="mt-1.5 block text-status-warning-text">{notice.warning}</span>
               </span>
             )}
-            {report?.workers && report.acknowledgedAt && <span className="mt-1.5 block text-2xs text-muted-foreground">동의한 시각: {report.acknowledgedAt}</span>}
+            {report?.workers && report.acknowledgedAt && <span className="mt-1.5 block text-2xs text-muted-foreground">켠 시각: {report.acknowledgedAt}</span>}
             {error && (
               <span role="alert" className="mt-1 block text-destructive">
                 {error}
@@ -299,7 +289,7 @@ function AgyRows({ api }: { api: Backend }) {
             )}
           </>
         }
-        control={<Switch checked={report?.workers ?? false} disabled={!report || busy || (!report.workers && !ack)} labelledBy="agy-workers-label" onChange={(workers) => void save(workers ? { workers: true, ack: true } : { workers: false })} />}
+        control={<Switch checked={report?.workers ?? false} disabled={!report || busy} labelledBy="agy-workers-label" onChange={(workers) => void save({ workers })} />}
       />
       {report?.workers && (
         <SettingsRow

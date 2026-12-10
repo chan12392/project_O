@@ -52,7 +52,8 @@ fn detached_lead_survives_cli_and_round_trips() {
     let deadline = Instant::now() + Duration::from_secs(15);
     let agy_error = root.join("agy-error.txt");
     let paste_error = root.join("paste-error.txt");
-    let commands = format!("\"{}\" agy --workers on --ack 2>\"{}\"\r\"{}\" term paste {} 2>\"{}\"\r", env!("CARGO_BIN_EXE_o"), agy_error.display(), env!("CARGO_BIN_EXE_o"), id, paste_error.display());
+    o_core::agents::agy::set(&home, o_core::agents::agy::Change { workers: Some(false), ..Default::default() }).unwrap();
+    let commands = format!("\"{}\" agy --workers on 2>\"{}\"\r\"{}\" term paste {} 2>\"{}\"\r", env!("CARGO_BIN_EXE_o"), agy_error.display(), env!("CARGO_BIN_EXE_o"), id, paste_error.display());
     o_core::term::write(&home, id, commands.as_bytes()).unwrap();
     while std::fs::metadata(&agy_error).map_or(true, |m| m.len() == 0) || std::fs::metadata(&paste_error).map_or(true, |m| m.len() == 0) { assert!(Instant::now() < deadline, "lead child did not run boundary checks"); thread::sleep(Duration::from_millis(30)); }
     assert!(std::fs::read_to_string(&agy_error).unwrap().contains("에이전트"));

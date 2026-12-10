@@ -50,7 +50,7 @@ pub const LIMITS: Limits = Limits {
 /// The effort ladder, lowest first (the daily budget lowers along it, see `budget`).
 pub const EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 pub const AGY_UNAVAILABLE: &str = "Antigravity는 제3자 앱을 통한 사용에 관한 Google 정책 때문에 Project O에서 실행할 수 없습니다. Claude 또는 Codex를 선택하세요";
-pub const AGY_WORKERS_DISABLED: &str = "Antigravity 작업 에이전트가 꺼져 있습니다. 설정 → 에이전트 → Antigravity 또는 o agy --workers on --ack에서 켜세요";
+pub const AGY_WORKERS_DISABLED: &str = "Antigravity 작업 에이전트가 꺼져 있습니다. 설정 → 에이전트 → Antigravity 또는 o agy --workers on에서 켜세요";
 static MODEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._:\-/\[\]]{0,79}$").unwrap());
 static CARD_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9-]{0,31}$").unwrap());
 /// Team-channel names a card must not take: its messages would read as the lead's or as a broadcast.

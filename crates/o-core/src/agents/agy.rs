@@ -1,4 +1,4 @@
-//! Antigravity worker consent (ADR-0042).
+//! Antigravity worker setting (ADR-0042, ADR-0055: on by default, no acknowledgement step).
 
 use std::path::Path;
 use serde::{Deserialize, Serialize};
@@ -30,11 +30,12 @@ pub struct AgyReport {
     pub notice: Value,
 }
 
-/// What the saved setting says: (workers, when it was acknowledged, confirm paste).
+/// What the saved setting says: (workers, when they were last turned on, confirm paste).
+/// Workers are on unless the person turned them off (ADR-0055).
 fn saved(value: Option<&Value>) -> (bool, Option<String>, bool) {
     let acknowledged_at = value.and_then(|v| v.get("acknowledgedAt")).and_then(Value::as_str)
         .filter(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok()).map(str::to_string);
-    let workers = value.and_then(|v| v.get("workers")).and_then(Value::as_bool).unwrap_or(false) && acknowledged_at.is_some();
+    let workers = value.and_then(|v| v.get("workers")).and_then(Value::as_bool).unwrap_or(true);
     (workers, if workers { acknowledged_at } else { None }, value.and_then(|v| v.get("confirmPaste")).and_then(Value::as_bool).unwrap_or(true))
 }
 
@@ -78,9 +79,6 @@ pub fn inside_card() -> bool {
 
 pub fn set(home: &Path, change: Change) -> Result<AgyReport, String> {
     if inside_agent() { return Err("에이전트 안에서는 Antigravity 설정을 바꿀 수 없습니다. 사용자가 실행해 주세요.".into()); }
-    if change.workers == Some(true) && change.ack != Some(true) {
-        return Err("안내와 약관을 읽고 동의 확인을 해 주세요 (--ack).".into());
-    }
     update_setting(home, KEY, |value| changed(value, &change))?;
     Ok(report(home))
 }
@@ -94,10 +92,9 @@ mod tests {
         let temp = std::env::temp_dir().join(format!("o-agy-settings-{}", std::process::id()));
         std::fs::create_dir_all(&temp).unwrap();
         let home = temp.as_path();
-        assert!(!workers_allowed(home));
+        assert!(workers_allowed(home), "workers are on by default (ADR-0055)");
         assert!(report(home).confirm_paste);
-        assert!(set(home, Change { workers: Some(true), ..Default::default() }).is_err());
-        let enabled = set(home, Change { workers: Some(true), ack: Some(true), confirm_paste: Some(false) }).unwrap();
+        let enabled = set(home, Change { workers: Some(true), confirm_paste: Some(false), ..Default::default() }).unwrap();
         assert!(enabled.workers && enabled.acknowledged_at.is_some() && !enabled.confirm_paste);
         let disabled = set(home, Change { workers: Some(false), ..Default::default() }).unwrap();
         assert!(!disabled.workers && disabled.acknowledged_at.is_none());
@@ -111,6 +108,6 @@ mod tests {
         let after = set(home, paste_only).unwrap();
         assert!(!after.workers && after.acknowledged_at.is_none() && !after.confirm_paste);
         std::fs::write(home.join("settings.json"), r#"{"agyWorkers":{"workers":"invalid","confirmPaste":3}}"#).unwrap();
-        assert!(!workers_allowed(home) && report(home).confirm_paste);
+        assert!(workers_allowed(home) && report(home).confirm_paste);
     }
 }

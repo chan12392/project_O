@@ -296,12 +296,11 @@ export interface AgyState {
 }
 
 /**
- * One `o agy` change (ADR-0042): enabling workers needs `ack: true` in the same
- * call; turning workers off forgets the acknowledgement so enabling asks again.
- * Returns the new state, or the refusal message.
+ * One `o agy` change (ADR-0042, ADR-0055): workers are on by default and switch
+ * freely; `acknowledgedAt` is when they were last turned on (null while off).
+ * Returns the new state.
  */
 export function agyApply(state: AgyState, change: { workers?: boolean; ack?: boolean; confirmPaste?: boolean }, now: string): AgyState | string {
-  if (change.workers === true && change.ack !== true) return "안내와 약관을 읽고 동의 확인을 해 주세요.";
   const next = { ...state };
   if (change.workers !== undefined) {
     next.workers = change.workers;

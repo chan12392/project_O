@@ -1,11 +1,11 @@
-//! Antigravity worker consent.
+//! Antigravity worker setting (ADR-0055).
 use std::path::Path;
 use o_core::agents::agy::{self, Change};
 use super::{fail, Command};
 
 pub const AGY: Command = Command {
     name: "agy",
-    usage: "  o agy [--json] [--workers on|off] [--ack] [--confirm-paste on|off]  Antigravity 작업 설정",
+    usage: "  o agy [--json] [--workers on|off] [--confirm-paste on|off]  Antigravity 작업 설정 (기본 켜짐)",
     run: report,
 };
 
@@ -16,7 +16,7 @@ fn report(home: &Path, args: &[String]) -> i32 {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => as_json = true,
-            "--ack" => change.ack = Some(true),
+            "--ack" => change.ack = Some(true), // ADR-0055: accepted for old scripts, no longer needed
             "--workers" | "--confirm-paste" => {
                 let value = match args.next().map(String::as_str) {
                     Some("on") => true,
@@ -34,10 +34,11 @@ fn report(home: &Path, args: &[String]) -> i32 {
     if as_json { println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default()); }
     else {
         println!("Antigravity 작업: {} · 붙여넣기 확인: {}", if result.workers { "켜짐" } else { "꺼짐" }, if result.confirm_paste { "켜짐" } else { "꺼짐" });
+        println!("{}", result.notice["warning"].as_str().unwrap_or_default());
         if !result.workers {
             for quote in result.notice["quotes"].as_array().into_iter().flatten() { println!("{}", quote.as_str().unwrap_or_default()); }
             for link in result.notice["links"].as_array().into_iter().flatten() { println!("{}: {}", link["label"].as_str().unwrap_or_default(), link["url"].as_str().unwrap_or_default()); }
-            println!("{}\n켜기: o agy --workers on --ack", result.notice["warning"].as_str().unwrap_or_default());
+            println!("켜기: o agy --workers on");
         }
     }
     0
