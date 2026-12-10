@@ -81,8 +81,6 @@ pub struct PolicyContext {
     /// Provider → why it spent today's usage budget (ADR-0004, see `budget`).
     pub over_budget: HashMap<ProviderId, String>,
     pub project_exists: Box<dyn Fn(&str) -> bool>,
-    /// Whether the folder is a project_O protected-branch (test_1/test_1_hotfix/test_2/main_hotfix/main) mirror checkout.
-    pub is_mirror: Box<dyn Fn(&str) -> bool>,
     /// O's state folder: a project may neither be inside it nor contain it.
     pub o_home: String,
     /// The user's home: a project may be inside it, never be it or above it.
@@ -268,8 +266,7 @@ pub fn check_plan(input: &Value, ctx: &PolicyContext) -> Checked {
     Checked { plan: Some(plan), violations: Vec::new(), notices: Vec::new() }
 }
 
-/// Whether a folder may be a project: absolute, existing, not a protected mirror, and
-/// neither inside nor around O's state folder or the home folder. A plan's check and the
+/// Whether a folder may be a project: absolute, existing, and neither inside nor around O's state folder or the home folder. A plan's check and the
 /// lead chat (which reads the project) both use it.
 pub fn check_project(project: Option<&str>, ctx: &PolicyContext) -> Vec<Violation> {
     let mut found = Found::default();
@@ -277,12 +274,6 @@ pub fn check_project(project: Option<&str>, ctx: &PolicyContext) -> Vec<Violatio
         Some(project) if is_absolute(project) => {
             if !(ctx.project_exists)(project) {
                 found.add("plan-shape", format!("project 폴더가 없습니다: {project}"), None);
-            } else if (ctx.is_mirror)(project) {
-                found.add(
-                    "read-only-project",
-                    format!("{project}는 project_O의 보호 브랜치(test_1·test_1_hotfix·test_2·main_hotfix·main) 거울 폴더라 작업을 보낼 수 없습니다. 개인 브랜치 폴더를 지정하세요"),
-                    None,
-                );
             } else if reaches_protected(project, ctx) {
                 found.add(
                     "protected-project",

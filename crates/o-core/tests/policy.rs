@@ -15,7 +15,6 @@ fn ctx() -> PolicyContext {
         cooldowns: Default::default(),
         over_budget: Default::default(),
         project_exists: Box::new(|_| true),
-        is_mirror: Box::new(|_| false),
         o_home: "C:/Users/me/AppData/Local/project_O".into(),
         user_home: "C:/Users/me".into(),
         resolve: Box::new(|p: &str| p.to_string()),
@@ -241,9 +240,7 @@ fn completed_cards_today_do_not_prevent_a_new_plan() {
         record_start(&home, "finished", &format!("c{i}"), ProviderId::Codex, now).unwrap();
     }
     assert_eq!(started_on(&home, now).unwrap(), 75);
-    // A real folder, not PROJECT: the context's mirror probe runs git at the nearest existing
-    // folder, and on Linux `C:/work/demo` is relative, so it climbs to the test's working
-    // directory, which is a test_2 mirror on CI.
+    // A real folder, not PROJECT: the context checks the project exists.
     let project = std::env::temp_dir().join(format!("o-policy-project-{}-{}", std::process::id(), now.timestamp_nanos_opt().unwrap()));
     std::fs::create_dir_all(&project).unwrap();
     let context = policy_context(&home, now).unwrap();
@@ -274,13 +271,6 @@ fn team_messages_follow_the_task_rules_and_stay_inside_the_run() {
     assert!(check_message("hi", &stranger).iter().any(|v| v.rule == "msg-party"));
     let parties = Parties { from: "code", to: "research", known: &known };
     assert!(check_message("", &parties).iter().any(|v| v.rule == "msg-shape"));
-}
-
-#[test]
-fn work_cannot_be_sent_into_a_test_main_mirror() {
-    let mut mirror = ctx();
-    mirror.is_mirror = Box::new(|_| true);
-    assert!(has(&check_plan(&plan(vec![code_card()]), &mirror), "read-only-project"));
 }
 
 #[test]

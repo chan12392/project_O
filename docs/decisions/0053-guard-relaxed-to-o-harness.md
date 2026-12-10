@@ -74,4 +74,4 @@ O_harness는 "자료 명령의 인자는 텍스트다"라는 기준으로 같은
 
 ## 개정 1 (2026-12-11)
 
-브랜치 흐름 규칙(보호 브랜치 커밋·push·전환, 브랜치 이름, 대표 전용 병합, `--no-verify`·`core.hooksPath`)은 project_O 저장소에만 건다. project_O에서 연 세션이 다른 저장소(같은 Orca 작업 공간의 다른 프로젝트 등)를 다룰 때 그 저장소는 자기 규칙을 따른다. 명령이 project_O 저장소를 가리키거나 project_O 폴더에서 돌면 규칙을 건다. 명령이 처음에 `cd`·`git -C`로 다른 저장소로 옮겨 가면 그 저장소에서 도는 것으로 본다. 대상을 알 수 없으면 규칙을 건다. 프로바이더 규칙·로그인 정보·가드 파일·거울 읽기 전용은 저장소와 관계없이 그대로다. 테스트: `crates/o-guard/tests/guard.rs`의 `branch_flow_rules_stay_with_project_o`.
+브랜치 흐름 규칙(보호 브랜치 커밋·push·전환, 브랜치 이름, 대표 전용 병합, `--no-verify`·`core.hooksPath`)은 project_O 저장소에만 건다. project_O에서 연 세션이 다른 저장소(같은 Orca 작업 공간의 다른 프로젝트 등)를 다룰 때 그 저장소는 자기 규칙을 따른다. 명령이 project_O 저장소를 가리키거나 project_O 폴더에서 돌면 규칙을 건다. 명령이 처음에 `cd`·`git -C`로 다른 저장소로 옮겨 가면 그 저장소에서 도는 것으로 본다. 대상을 알 수 없으면 규칙을 건다. 프로바이더 규칙·로그인 정보·가드 파일 규칙은 저장소와 관계없이 그대로다(거울 읽기 전용은 ADR-0056에서 없앴다). 테스트: `crates/o-guard/tests/guard.rs`의 `branch_flow_rules_stay_with_project_o`.

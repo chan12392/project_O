@@ -23,7 +23,6 @@ mod issues;
 #[cfg(windows)]
 mod job_watch;
 mod lead;
-mod mirror;
 mod msg;
 mod projects;
 mod ram;
@@ -81,7 +80,6 @@ pub const COMMANDS: &[Command] = &[
     dream::DREAM,
     guard::HOOK,
     guard::SCAN,
-    mirror::SYNC_MIRROR,
     agents::AGENTS,
     about::ABOUT,
     dispatch::RUN,

@@ -18,6 +18,7 @@
 - 각자 자기 개인 브랜치에서 작업한다. 개인 브랜치에서 한 단계 더 갈라진 작업 브랜치(브랜치의 브랜치)를 허용한다.
   - 이름: `<개인 브랜치>-<주제>` (예: `yongwoo-session-resume`). 작업 브랜치에서 다시 가지를 치지 않는다.
   - `/`로 나누지 않는 이유: git은 `younchan` 브랜치가 있으면 `younchan/<주제>`를 만들 수 없다.
+  - 보호 브랜치를 함께 돌려 보는 읽기 전용 거울 폴더와 5분 동기화(`o sync-mirror`)는 없앴다(ADR-0056). `test_2`를 돌려 보려면 자기 폴더에서 `git switch -c <개인>-<주제> origin/test_2`처럼 갈라 쓴다.
   - 사람마다 동시에 살아 있는 작업 브랜치는 최대 3개. 병합하면 바로 삭제한다. 병합되고 쉰 로컬 브랜치·워크트리는 `o sweep`(미리 보기)과 `o sweep --apply`(사람)로 정리한다(ADR-0054).
 - 상대의 개인 브랜치·작업 브랜치에 커밋하지 않는다.
 - 개인 브랜치 목록은 `crates/o-guard/src/hook.rs`의 `PERSONAL_BRANCHES`와 `.github/workflows/branch-flow.yml`에 함께 적혀 있다. 대표 GitHub 계정은 `crates/o-guard/src/rules.rs`의 `OWNER`와 `.github/workflows/merge-guard.yml`에 함께 적혀 있다. 바꿀 때 두 곳을 같이 고친다.
@@ -63,18 +64,6 @@
   - git 훅(`o scan`): 보호 브랜치 커밋, 보호 브랜치로의 push를 막는다.
   - CI: `branch-flow.yml`은 흐름에 맞지 않는 PR을 실패시키고, `merge-guard.yml`은 대표가 아닌 사람이 `test_1_hotfix`·`main_hotfix`·`main`에 병합·push하면 실패로 알린다(사후 경보 — 이미 병합된 것을 막지는 못한다. 대표가 되돌린다).
   - 웹 화면의 병합 버튼도 `test_1_hotfix`·`main_hotfix`·`main`에서는 GitHub 규칙 집합이 대표 외에는 막는다.
-
-## 작업 폴더 (Orca 프로젝트 `project_O`)
-
-| 폴더 | 브랜치 | 용도 |
-|---|---|---|
-| `orca/projects/project_O` | 자기 개인 브랜치 또는 작업 브랜치 | 작업 |
-| `orca/workspaces/project_O/test_2` | `test_2` | **읽기 전용 거울.** 병합된 작업을 함께 돌려 보는 곳 |
-
-- 보호 브랜치(`test_1`·`test_1_hotfix`·`test_2`·`main_hotfix`·`main`)가 체크아웃된 폴더는 에이전트가 바꿀 수 없다. 파일 수정, 허용 목록 밖의 셸 명령(조회·테스트·`git pull --ff-only`만 허용), 커밋, push, O 작업 전달이 모두 막힌다. 다른 폴더의 세션이 경로로 거울 파일을 고치려 해도 막는다.
-- 거울은 `test_2`를 따른다. 예약 작업이 5분마다 `origin/test_2`로 fast-forward한다(`o sync-mirror`, 설치는 `scripts/install-mirror-sync.ps1`, 로그 `%LOCALAPPDATA%\project_O\mirror-sync.log`). 동기화는 보호 브랜치(`test_1`·`test_1_hotfix`·`test_2`·`main_hotfix`·`main`) 체크아웃만 받는다. 로컬 변경이 있으면 지우지 않고 동기화를 멈춘 뒤 로그에 남긴다.
-- 예약 작업은 저장소 밖에 설치된 `o.exe`를 실행한다(거울이 뒤처져도 동기화가 돌도록). 동기화의 git 호출은 저장소 git 훅을 쓰지 않는다.
-- 각자 PC에서 한 번 설정한다: `cargo install --path crates/o-cli` → `git worktree add <거울 폴더> test_2` → `pwsh scripts/install-mirror-sync.ps1 -Mirror <거울 폴더>`. 예전 `test` 거울이 있으면 예약 작업 `project_O mirror sync (test)`를 지우고 새로 설정한다.
 
 ## 설계 변경
 

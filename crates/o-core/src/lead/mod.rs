@@ -400,7 +400,7 @@ pub fn check_request(home: &Path, req: &SendRequest) -> Result<(), String> {
 }
 
 /// Whether a folder may have a lead: the lead reads its project, so the folders a card
-/// may not work in (O's state folder, the home folder itself, mirrors) are refused.
+/// may not work in (O's state folder, the home folder itself) are refused.
 pub fn check_folder(home: &Path, project: &str) -> Result<(), String> {
     let ctx = policy_context(home, Utc::now()).map_err(|e| e.to_string())?;
     match check_project(Some(project), &ctx).first() {

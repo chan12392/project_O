@@ -7,8 +7,8 @@
 //! introduce those, commits or
 //! pushes to the protected branches (test_1, test_1_hotfix, test_2, main_hotfix, main), PR merges into
 //! test_1_hotfix/main_hotfix/main by anyone but the owner, branch names outside the
-//! <personal>-<topic> rule, and any change inside a protected-branch checkout
-//! (those are pull-only mirrors).
+//! <personal>-<topic> rule. A protected-branch checkout is an ordinary folder;
+//! commits and pushes from it are what is refused (ADR-0056).
 
 use std::cell::OnceCell;
 use std::io::Read;
@@ -44,7 +44,7 @@ static CREATE_BRANCH: LazyLock<Regex> = LazyLock::new(|| {
 static SEGMENT_SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&&|\|\||;|\|").unwrap());
 static LINE_SEGMENT_SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&&|\|\||;|\||\n").unwrap());
 static GIT_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bgit\b").unwrap());
-static AGENT_DISPATCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(?:^|[\s/\\])o(?:\.exe)?["']?\s+(?:dispatch|followup|_run|_followup|_lead-forward|_lead-approve|review|_review|sync-mirror|events|runs|lead\s+(?:send|dispatch|forward|decide|stop-all|stop|attach|new))\b"#).unwrap());
+static AGENT_DISPATCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(?:^|[\s/\\])o(?:\.exe)?["']?\s+(?:dispatch|followup|_run|_followup|_lead-forward|_lead-approve|review|_review|events|runs|lead\s+(?:send|dispatch|forward|decide|stop-all|stop|attach|new))\b"#).unwrap());
 static AGENT_CONFIRMED_RECOVERY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(?:^|[\s/\\])o(?:\.exe)?["']?\s+resources\s+recover\b"#).unwrap());
 /// A push naming a protected branch as (part of) its refspec: `main`, `HEAD:test_1`, `refs/heads/test_2`.
 static PUSH_TO_PROTECTED: LazyLock<Regex> =
@@ -100,8 +100,6 @@ static GH_IDENTITY_OVERRIDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(
 /// defaults answer `None` (fail closed) so a probe that does not know gh stays offline.
 pub trait GitProbe {
     fn branch(&self, dir: &str) -> String;
-    /// A project_O checkout on a protected branch — not any repository that happens to be on main.
-    fn is_mirror(&self, dir: &str) -> bool;
     /// The base branch of a PR (`gh pr view [<selector>] [-R <repo>] --json baseRefName`);
     /// no selector means the current branch's PR.
     fn pr_base(&self, _dir: &str, _selector: Option<&str>, _repo: Option<&str>) -> Option<String> {
@@ -123,8 +121,8 @@ pub trait GitProbe {
     }
 }
 
-const READ_ONLY_REASON: &str =
-    "project_O의 test_1·test_1_hotfix·test_2·main_hotfix·main 작업 폴더는 읽기 전용입니다(풀만 받는 거울). 자기 개인 브랜치 폴더에서 작업하고 PR로 올리세요";
+/// Why a command counts as more than reading (guard files and O's state folder may only be read).
+const READ_ONLY_REASON: &str = "읽기 전용 명령이 아닙니다";
 
 /// Reviews one tool call (`{ tool_name, tool_input, cwd }`); every returned reason blocks it.
 pub fn review(input: &Value, git: &dyn GitProbe) -> Vec<String> {
@@ -170,18 +168,9 @@ pub fn review(input: &Value, git: &dyn GitProbe) -> Vec<String> {
         if GUARD_FILE_NAMED.is_match(&HOOKS_PATH_SET.replace_all(&command, " ")) && !read_only_shell_reasons(&command).is_empty() {
             reasons.push(GUARD_FILE_REASON.into());
         }
-        // A mirror is read-only whether the command runs in it or names it from elsewhere.
+        // O's state folder is read-only whether the command runs in it or names it from elsewhere.
         if (protected_state(&cwd) || targets.as_ref().is_ok_and(|found| found.iter().any(|p| protected_state(p)))) && !read_only_shell_reasons(&command).is_empty() {
             reasons.push("O 상태·프로필 폴더는 도구로 직접 바꿀 수 없습니다. O의 정해진 명령을 사용하세요".into());
-        }
-        // Paths the hook cannot work out (a variable, `cd -`, many targets) no longer refuse the
-        // command (ADR-0053): the mirror check covers the folder it runs in and the paths it names.
-        let named: Vec<String> = match &targets {
-            Ok(found) => found.clone(),
-            Err(_) => ABSOLUTE_PATH.find_iter(&command).map(|m| normalize(&strip_quotes(m.as_str()).replace('\\', "/"))).collect(),
-        };
-        if git.is_mirror(&cwd) || named.iter().any(|p| git.is_mirror(p)) {
-            reasons.extend(read_only_shell_reasons(&command));
         }
         let mut seen = std::collections::HashSet::new();
         reasons.retain(|reason| seen.insert(reason.clone()));
@@ -205,12 +194,8 @@ pub fn review(input: &Value, git: &dyn GitProbe) -> Vec<String> {
 
     let raw_paths = edited_paths(tool, args);
     for path in &raw_paths {
-        // Forward slashes so dirname works the same for Windows and POSIX paths; `..` resolved lexically.
+        // Forward slashes so Windows and POSIX paths compare the same; `..` resolved lexically.
         let absolute = resolve(path, &cwd, None).unwrap_or_else(|| path.clone());
-        if git.is_mirror(dirname(&absolute)) {
-            reasons.push(format!("{READ_ONLY_REASON} ({path})"));
-            return reasons;
-        }
         if GUARD_FILE.is_match(&absolute) {
             reasons.push(format!("{GUARD_FILE_REASON} ({path})"));
             return reasons;
@@ -603,7 +588,7 @@ fn git_call_reasons(call: &GitCall, current_branch: &dyn Fn() -> String) -> Vec<
             reasons.push("push할 브랜치 이름을 명시하세요. 설정된 upstream은 보호 브랜치를 가리킬 수 있습니다".into());
         }
     }
-    // The mirror's own `git pull --ff-only` only follows the remote.
+    // `git pull --ff-only` only follows the remote.
     if HISTORY_COMMANDS.contains(&sub) && !(sub == "pull" && flag(&["--ff-only"])) && is_protected(&current_branch()) {
         reasons.push(format!(
             "보호 브랜치 {}에서는 커밋·병합하지 않습니다. 자기 개인 브랜치나 <개인 브랜치>-<주제> 브랜치로 옮기세요",
@@ -639,7 +624,7 @@ fn git_call_reasons(call: &GitCall, current_branch: &dyn Fn() -> String) -> Vec<
     }
     if sub == "worktree" && positional.first() == Some(&"add") && !flag(&["-b", "-B", "--detach", "-d", "--orphan"]) {
         if let Some(branch) = positional.get(2).filter(|branch| is_protected(branch)) {
-            reasons.push(format!("보호 브랜치 {branch}의 작업 폴더(거울)는 사람이 설정합니다. 에이전트는 만들지 않습니다"));
+            reasons.push(format!("보호 브랜치 {branch}의 작업 폴더는 에이전트가 만들지 않습니다. 갈라 나올 때는 git worktree add -b <개인 브랜치>-<주제> <폴더> {branch}를 쓰세요"));
         }
     }
     if sub == "branch" && flag(&["-f", "--force", "-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy"]) {
@@ -871,8 +856,8 @@ fn shell_words(text: &str) -> Vec<String> {
     words
 }
 
-/// The folders and files a shell command names outside the folder it runs in, so a mirror can't be
-/// changed from another folder: absolute paths anywhere in it, `git -C` targets, `cd`/`Set-Location`/
+/// The folders and files a shell command names outside the folder it runs in, so O's state folder
+/// can't be changed from another folder and the branch-flow rules follow the repository it works on: absolute paths anywhere in it, `git -C` targets, `cd`/`Set-Location`/
 /// `pushd` targets, and `..`, `~` or `$VAR/` paths resolved against the folder each part runs in
 /// (following those moves). Both the quoted words and the text with quotes dropped are read, so a
 /// nested `bash -c "cd ../x && …"` is seen too. `Err` says why the targets can't be told: a move or
@@ -1042,7 +1027,7 @@ fn read_only_shell_reasons(command: &str) -> Vec<String> {
         reasons.push(format!("{READ_ONLY_REASON} — 다른 프로그램을 실행하거나 파일을 쓰는 옵션은 허용하지 않습니다"));
     }
     for raw in LINE_SEGMENT_SPLIT.split(command) {
-        // `git -C <mirror> status` is judged as `git status`.
+        // `git -C <dir> status` is judged as `git status`.
         let segment = LEADING_GIT_DASH_C.replace(raw.trim(), "git ");
         if segment.is_empty() {
             continue;
@@ -1066,28 +1051,6 @@ fn edited_paths(tool: &str, args: &Value) -> Vec<String> {
         return PATCH_FILE.captures_iter(&patch).map(|c| c[1].trim().to_string()).collect();
     }
     Vec::new()
-}
-
-/// The folder part of a forward-slash path (`node:path` posix `dirname`), keeping `C:/` for a drive root.
-fn dirname(path: &str) -> &str {
-    let trimmed = path.trim_end_matches('/');
-    if trimmed.is_empty() {
-        return if path.is_empty() { "." } else { "/" };
-    }
-    match trimmed.rfind('/') {
-        None => ".",
-        Some(0) => "/",
-        Some(i) => {
-            let parent = trimmed[..i].trim_end_matches('/');
-            if parent.is_empty() {
-                "/"
-            } else if parent.len() == 2 && parent.ends_with(':') {
-                &trimmed[..3] // "C:/"
-            } else {
-                parent
-            }
-        }
-    }
 }
 
 /// String-based on purpose: hosts send Windows paths whatever OS the hook runs on.
@@ -1172,12 +1135,6 @@ impl GitProbe for RealGit {
     fn branch(&self, dir: &str) -> String {
         git_at(dir, &["branch", "--show-current"])
     }
-    /// A project_O checkout is told by any remote that points at the repository, whatever it is
-    /// called, or by the guard's own rule file in HEAD: worktrees share one config, so renaming
-    /// or removing `origin` from a personal checkout must not turn the mirrors writable.
-    fn is_mirror(&self, dir: &str) -> bool {
-        READ_ONLY_BRANCHES.contains(&self.branch(dir).as_str()) && project_checkout(dir)
-    }
     fn repo_kind(&self, dir: &str) -> Option<bool> {
         (git_at(dir, &["rev-parse", "--is-inside-work-tree"]) == "true").then(|| project_checkout(dir))
     }
@@ -1198,6 +1155,9 @@ impl GitProbe for RealGit {
     }
 }
 
+/// A project_O checkout is told by any remote that points at the repository, whatever it is
+/// called, or by the guard's own rule file in HEAD: worktrees share one config, so renaming or
+/// removing `origin` must not drop the branch-flow rules.
 fn project_checkout(dir: &str) -> bool {
     git_at(dir, &["config", "--get-regexp", r"^remote\..*\.url$"]).lines().any(|line| line.split_whitespace().nth(1).is_some_and(|url| PROJECT_REMOTE.is_match(url)))
         || git_at(dir, &["cat-file", "-t", "HEAD:crates/o-guard/src/rules.rs"]) == "blob"
@@ -1221,11 +1181,6 @@ fn flow_rules_apply(command: &str, cwd: &str, targets: &Result<Vec<String>, Stri
         return false;
     }
     git.repo_kind(cwd) != Some(false)
-}
-
-/// Whether `dir` (or the folder of a file path) is a project_O protected-branch mirror.
-pub fn is_mirror(dir: &str) -> bool {
-    RealGit.is_mirror(dir)
 }
 
 fn review_stdin(inside_agent: bool) -> Result<Vec<String>, String> {
@@ -1296,15 +1251,6 @@ mod tests {
         assert!(!has_background_ampersand("git status && git log"));
         assert!(!has_background_ampersand("git diff 2>&1 | head"));
         assert!(!has_background_ampersand("ls &> out"));
-    }
-
-    #[test]
-    fn dirname_matches_posix_and_keeps_drive_roots() {
-        assert_eq!(dirname("C:/ws/test/src/a.ts"), "C:/ws/test/src");
-        assert_eq!(dirname("C:/a.ts"), "C:/");
-        assert_eq!(dirname("/a"), "/");
-        assert_eq!(dirname("a.ts"), ".");
-        assert_eq!(dirname("C:/ws/test/"), "C:/ws");
     }
 
     #[test]

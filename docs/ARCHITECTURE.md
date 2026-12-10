@@ -46,7 +46,7 @@
 | `sessions.rs` | | 이 PC의 Claude Code 세션을 실행처럼 읽기(읽기 전용) |
 | `projects.rs` | | 앱 왼쪽 목록의 프로젝트(ADR-0009): 프로젝트 루트(기본 `~/.project_o/project`)의 하위 폴더, 그 `test` 묶음, 등록한 폴더(`projects.json`). 등록은 `policy::check_project`와 같은 검사 |
 | `sweep.rs` | | `o sweep`(ADR-0054): 병합되고 쉰 워크트리·로컬 브랜치 미리 보기와 정리, 지우기 전 보관, 병합되지 않은 브랜치의 묶음 보관 |
-| `sys/` | `proc` `pty` `resolve` `js` `mirror` `agent_job` `win_launch` | 프로세스·Job Object·Windows ConPTY, 셸 없이 CLI 찾기, JS와 같은 시각·문자열 형식, 거울 동기화, 카드·총괄의 이름 있는 작업 개체와 그 안인지의 판정(`agent_job`, ADR-0043) |
+| `sys/` | `proc` `pty` `resolve` `js` `agent_job` `win_launch` | 프로세스·Job Object·Windows ConPTY, 셸 없이 CLI 찾기, JS와 같은 시각·문자열 형식, 카드·총괄의 이름 있는 작업 개체와 그 안인지의 판정(`agent_job`, ADR-0043) |
 
 Antigravity는 다른 에이전트와 같은 창 없는 카드·총괄로 실행하고, 공식 터미널 화면은 총괄로 따로 쓸 수 있다. `o term`으로 세션을 다룬다(ADR-0042 §1, ADR-0055).
 
@@ -54,7 +54,7 @@ Antigravity는 다른 에이전트와 같은 창 없는 카드·총괄로 실행
 
 ### `crates/o-cli/src`
 
-`main.rs`는 `commands::find`로 명령을 찾아 실행할 뿐이다. `commands/mod.rs`의 `COMMANDS` 표가 이름·도움말 줄·처리 함수를 가지며 `o help`는 이 표의 순서대로 만들어진다. 명령 파일: `dispatch`(check·dispatch·내부 `_run`), `status`, `events`, `stop`, `msg`, `lead`(send·show·new·attach·dispatch·decide·stop·models, 내부 `_lead-approve`), `review`(내부 `_review` 포함), `context`, `tokens`, `usage`, `budget`, `ram`, `billing`, `runs`, `sessions`, `projects`(list·add·remove·new·root·check), `guard`(hook·scan), `mirror`, `agents`, `about`.
+`main.rs`는 `commands::find`로 명령을 찾아 실행할 뿐이다. `commands/mod.rs`의 `COMMANDS` 표가 이름·도움말 줄·처리 함수를 가지며 `o help`는 이 표의 순서대로 만들어진다. 명령 파일: `dispatch`(check·dispatch·내부 `_run`), `status`, `events`, `stop`, `msg`, `lead`(send·show·new·attach·dispatch·decide·stop·models, 내부 `_lead-approve`), `review`(내부 `_review` 포함), `context`, `tokens`, `usage`, `budget`, `ram`, `billing`, `runs`, `sessions`, `projects`(list·add·remove·new·root·check), `guard`(hook·scan), `agents`, `about`.
 
 숨김 명령 `o _job-watch`는 Windows 전용 `run::job_watch`를 실행한다. 실행기 종료 뒤 카드 Job을 종료하고 활성 프로세스 수 0과 보유한 프로세스 핸들의 종료 신호를 확인한 다음, 정확히 일치하는 자원 예약에 `exit_confirmed`를 남긴다([ADR-0039](decisions/0039-dead-runner-cleanup.md)).
 

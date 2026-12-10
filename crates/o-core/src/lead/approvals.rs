@@ -213,7 +213,7 @@ pub fn close_left(home: &Path, thread_id: &str) {
 }
 
 /// Why O itself refuses a request, before the person sees it: O's guard rules (sign-in files,
-/// provider calls, protected branches and mirrors, permission bypass), O's state folder, and
+/// provider calls, protected branches, permission bypass), O's state folder, and
 /// any MCP tool (the only server is this approval one).
 pub fn refusals(home: &Path, project: &str, request: &Request) -> Vec<String> {
     let mut reasons = Vec::new();

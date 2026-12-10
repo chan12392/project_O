@@ -145,7 +145,7 @@ function ProjectsSection() {
             </p>
           )}
           <p className="text-xs text-muted-foreground">
-            목록에 없는 폴더의 실행·총괄 대화·Claude Code 세션은 지우지 않고 화면에서만 숨깁니다. 홈 폴더 자체, O 상태 폴더, 보호 브랜치 거울은 프로젝트로 쓸 수 없습니다.
+            목록에 없는 폴더의 실행·총괄 대화·Claude Code 세션은 지우지 않고 화면에서만 숨깁니다. 홈 폴더 자체와 O 상태 폴더는 프로젝트로 쓸 수 없습니다.
           </p>
         </>
       )}

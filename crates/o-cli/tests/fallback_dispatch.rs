@@ -151,7 +151,7 @@ fn check_policy_blockers(home: &Path, input: &Value) {
         assert!(checked.violations.iter().any(|v| v.rule == "active-cap"));
     }
     let mut ctx = store::policy_context(home, Utc::now()).unwrap();
-    ctx.is_mirror = Box::new(|_| true);
+    ctx.project_exists = Box::new(|_| false);
     let checked = fallback::check_plan(home, input, &ctx);
     assert!(checked.plan.is_none());
     assert!(checked.violations.iter().any(|v| v.rule != "provider-cooldown"));

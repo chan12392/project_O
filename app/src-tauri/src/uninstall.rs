@@ -9,6 +9,7 @@ use installer_paths::{fresh_dir, no_links};
 use o_core::sys::proc;
 
 const LOCAL_NAMES: &[&str] = &["project_O", "project_O-agents", "project_O-lead", "project_O-term", "local.project-o.desktop"];
+/// Mirror-sync tasks earlier versions installed (the feature was removed, ADR-0056); a purge still clears them.
 const TASKS: &[&str] = &["project_O mirror sync (test)", "project_O mirror sync (test_1)", "project_O mirror sync (test_2)", "project_O mirror sync (main)"];
 
 fn root(name: &str) -> Result<PathBuf, String> {
@@ -78,7 +79,7 @@ fn run() -> Result<(), String> {
         println!("{}", report.display());
         return Ok(());
     }
-    // Remove the writer before its log/state folder; never change its mirror repository.
+    // Remove the writer before its log/state folder; never change the checkout it synced.
     // A task that refuses is reported with the folders, after removing everything else.
     let mut errors = Vec::new();
     for name in tasks {
