@@ -1,4 +1,4 @@
-import { ArrowUp, FileText, Image as ImageIcon, LoaderCircle, Plus, ShieldCheck, Square, X } from "lucide-react";
+import { ArrowUp, FileText, Image as ImageIcon, LoaderCircle, Plus, Square, X } from "lucide-react";
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 
 import {
@@ -26,7 +26,7 @@ import {
   type LeadProvider,
 } from "../../../../src/core/lead.ts";
 import { composerAgentChoices } from "../../../../src/core/terminal.ts";
-import { updateSettings, useSettings } from "../../data/settings.ts";
+import { useSettings } from "../../data/settings.ts";
 import { useLeadModels, type LeadState } from "../../data/useLead.ts";
 import { useAgentCheck } from "../../data/agents.ts";
 import type { Backend } from "../../platform/backend/index.ts";
@@ -36,12 +36,6 @@ import { errorText } from "../../lib/format.ts";
 import { ChoiceMenu, type MenuChoice } from "../../ui/Menu.tsx";
 
 const PLACEHOLDER = "총괄에게 맡길 일을 적어 주세요 · + 로 이미지·문서 첨부";
-/** The run profile chip (project_O 프로필 사용, ADR-0013): short words, the tooltip says what each means. */
-const PROFILE_CHIP = { clean: "project_O 프로필", own: "내 설정" } as const;
-const PROFILE_TIP = {
-  clean: "project_O 프로필: 카드와 총괄을 O의 깨끗한 에이전트 프로필로 실행합니다 (개인 스킬·훅·메모리 없음). 이전 작업 컨텍스트는 그대로 넣습니다.",
-  own: "내 설정: 카드와 총괄을 이 PC의 평소 CLI 설정(스킬·훅·메모리)으로 실행합니다. 이전 작업 컨텍스트는 그대로 넣습니다.",
-} as const;
 /** The model menu's "type an id" row; a leading space never starts a model id. */
 const TYPE_MODEL = " 직접 입력";
 
@@ -50,8 +44,8 @@ const TYPE_MODEL = " 직접 입력";
  * (`data/agents.ts`). The last launch's answer counts until this one's arrives, so a lead
  * can be picked at once instead of after the 8–10 s check.
  */
-function useLeadAgents(api: Backend, clean: boolean) {
-  const check = useAgentCheck(api, clean);
+function useLeadAgents(api: Backend) {
+  const check = useAgentCheck(api);
   const agents = check.agents ?? (check.checking ? undefined : []);
   const usable = (agents ?? []).filter(canLead);
   return { checking: agents === undefined, usable: usable.map((a) => a.id as LeadProvider), agents };
@@ -59,7 +53,7 @@ function useLeadAgents(api: Backend, clean: boolean) {
 
 /**
  * The lead chat composer, after Orca's: one box with the attachments, the message, and a
- * footer — attach and run profile on the left; agent·effort, the busy mark and send (stop
+ * footer — attach and the YOLO mark on the left; agent·effort, the busy mark and send (stop
  * while the lead answers) on the right. Sending goes through `useLead` (ADR-0008).
  */
 export function Composer({
@@ -89,7 +83,7 @@ export function Composer({
     const timer = window.setInterval(refresh, 2000);
     return () => { live = false; window.clearInterval(timer); };
   }, [api]);
-  const { checking, usable, agents } = useLeadAgents(api, settings.clean);
+  const { checking, usable, agents } = useLeadAgents(api);
   // Each open lead conversation keeps its own draft (ADR-0034); switching tabs shows that tab's,
   // and an upload or a failed send lands back in the draft it came from (src/core/lead.ts `Drafts`).
   const [drafts, setDrafts] = useState<Drafts>({});
@@ -209,7 +203,7 @@ export function Composer({
     setDrafts((d) => takeDraft(d, from).drafts);
     setNotice(undefined);
     try {
-      await lead.send({ provider: agent, model: model || undefined, effort, text: taken.text, attachments, clean: settings.clean });
+      await lead.send({ provider: agent, model: model || undefined, effort, text: taken.text, attachments });
     } catch (e) {
       // Nothing was recorded: give the message and its attachments back, to the draft they came from.
       setDrafts((d) => restoreDraft(d, from, taken));
@@ -352,29 +346,6 @@ export function Composer({
           >
             <Plus className="size-4" aria-hidden="true" />
           </button>
-          <ChoiceMenu
-            label={`실행 프로필: ${settings.clean ? PROFILE_CHIP.clean : PROFILE_CHIP.own}`}
-            title={settings.clean ? PROFILE_TIP.clean : PROFILE_TIP.own}
-            triggerClass={quiet}
-            trigger={
-              <>
-                <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
-                {/* Narrow: the icon alone; the menu's label still names the profile. */}
-                <span className="@max-md:sr-only">{settings.clean ? PROFILE_CHIP.clean : PROFILE_CHIP.own}</span>
-              </>
-            }
-            groups={[
-              {
-                label: "project_O 프로필 사용 (설정 → 에이전트와 같음)",
-                value: settings.clean ? "clean" : "own",
-                onChoose: (v) => updateSettings({ clean: v === "clean" }),
-                choices: [
-                  { value: "clean", label: "project_O 프로필", hint: "개인 스킬·훅·메모리 없이 공식 CLI만 (기본)" },
-                  { value: "own", label: "내 설정", hint: "이 PC의 평소 CLI 설정(스킬·훅·메모리) 그대로" },
-                ],
-              },
-            ]}
-          />
           {yolo && <span className="rounded-full border border-destructive bg-destructive px-2 py-0.5 text-xs font-semibold text-destructive-foreground" title="승인 없이 파일 수정과 명령 실행이 가능합니다">YOLO</span>}
           {yolo === undefined && <span role="status" className="text-xs text-destructive">YOLO 상태 확인 중 또는 확인 실패</span>}
           <div className="ml-auto flex min-w-0 items-center gap-1.5">

@@ -117,7 +117,7 @@ cd app && npm install && npm run tauri dev
 
 ## Documentation
 
-- [Full reference](docs/REFERENCE.md) — every command, daily budget, clean agent profiles ([한국어](docs/REFERENCE.ko.md))
+- [Full reference](docs/REFERENCE.md) — every command, daily budget, agent settings ([한국어](docs/REFERENCE.ko.md))
 - [Architecture](docs/ARCHITECTURE.md) · [Goals](docs/GOALS.md) · [Decision records](docs/decisions/)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 

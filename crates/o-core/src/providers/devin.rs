@@ -9,20 +9,19 @@
 //! headless run cannot answer a prompt, so a tool that needs one is refused and the turn
 //! ends there. No shell command is opened, not even `o msg`/`o context`: Devin's
 //! `Exec(prefix)` allow rule also let `o msg read && <anything>` through (2026-11-03), so
-//! an allow rule would open every command. Devin's config folder cannot be moved
-//! (`USERPROFILE` elsewhere fails with "Failed to determine config directory"), so it
-//! does not run on the project_O profile.
+//! an allow rule would open every command. Like every CLI it runs with the person's own
+//! setup and login (ADR-0052).
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
+use std::io::Read;
 use std::path::Path;
 
 use serde_json::{Map, Value};
 
 use super::stream::{limit_from_text, num, short, tool_summary};
 use super::{opt, strings, LaunchSpec, Official, Provider, ReadLine, TeamChannel};
-use crate::agents::clean::LoginState;
+use crate::agents::LoginState;
 use crate::agents::catalog::connection;
 use crate::run::events::StreamSignal;
 use crate::run::plan::{Card, Plan};
@@ -30,9 +29,6 @@ use crate::sys::js::js_string;
 
 pub struct Devin;
 
-/// Devin has no separate project_O profile, including for clean-profile commands.
-pub const PROFILE_UNSUPPORTED: &str = "Devin은 project_O 프로필을 지원하지 않습니다. Devin 카드는 평소 프로필로 실행합니다(개인 훅·설정이 적용됨)";
-pub const OWN_PROFILE_NOTICE: &str = "Devin은 평소 프로필로 실행합니다(개인 훅·설정이 적용됨). 환경 변수는 시스템·홈 폴더·Devin 것만 넘깁니다";
 
 /// The permission mode a card runs in: workspace edits approved, every other tool asked
 /// (and so refused, headless). `smart` is not used: a model judges what runs there.
@@ -163,21 +159,6 @@ impl Provider for Devin {
             None
         }
     }
-
-    fn profile_unsupported(&self) -> Option<&'static str> {
-        Some(PROFILE_UNSUPPORTED)
-    }
-
-    /// Never used: `agents::clean` refuses a profile for Devin before it asks for this.
-    fn clean_env(&self, _home: &Path) -> (&'static str, String) {
-        ("O_PROFILE_UNSUPPORTED", "devin".into())
-    }
-
-    fn prepare_profile(&self, _home: &Path, _real_home: &Path) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn inspect_profile(&self, _home: &Path, _flag: &mut dyn FnMut(bool, String)) {}
 
     /// Devin has no usage command (only `/usage` inside a session) and reports no window.
     fn daily_budget(&self) -> bool {

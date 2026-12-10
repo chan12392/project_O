@@ -37,11 +37,9 @@ pub struct Settlement {
     pub version: u32,
 }
 
-pub fn profile(provider: ProviderId, clean: Option<&Path>) -> PathBuf {
-    if let Some(root) = clean {
-        let home = crate::agents::clean::profile_home(root, provider);
-        return PathBuf::from(crate::providers::get(provider).clean_env(&home).1);
-    }
+/// The CLI's own config folder (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, else the default under the
+/// home folder): where its sessions are, as every card and lead uses it (ADR-0052).
+pub fn profile(provider: ProviderId) -> PathBuf {
     let (env, default) = match provider {
         ProviderId::Codex => ("CODEX_HOME", ".codex"),
         ProviderId::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),

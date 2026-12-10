@@ -116,7 +116,7 @@ cd app && npm install && npm run tauri dev
 
 ## 문서
 
-- [전체 레퍼런스](docs/REFERENCE.ko.md) — 모든 명령, 하루 사용 예산, 깨끗한 에이전트 프로필 ([English](docs/REFERENCE.md))
+- [전체 레퍼런스](docs/REFERENCE.ko.md) — 모든 명령, 하루 사용 예산, 에이전트 설정 ([English](docs/REFERENCE.md))
 - [구조](docs/ARCHITECTURE.md) · [목표](docs/GOALS.md) · [결정 기록](docs/decisions/)
 - [기여](CONTRIBUTING.ko.md) · [보안](SECURITY.md) · [제3자 고지](THIRD_PARTY_NOTICES.md)
 

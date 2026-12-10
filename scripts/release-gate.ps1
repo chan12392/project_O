@@ -9,7 +9,7 @@
 
   Automatic checks
     1. preconditions: not inside an agent (O_AGENT_ROLE / O_CARD_ID), `o about`, git/gh on PATH,
-       claude and codex logged in (`o agents doctor --json`, project-o profile)
+       claude and codex on PATH (each runs with your usual settings and sign-in, ADR-0052)
     2. a throwaway git project OUTSIDE the home folder (default <system drive>\project_O-release-gate)
     3. `o dispatch` of a 2-card plan (claude + codex) -> both cards and the run end `done`
     4. `o dispatch` of a longer card, `o stop` once it started -> card and run end `stopped`
@@ -32,9 +32,6 @@
 .PARAMETER Root
   Parent folder for the throwaway project. Must be outside the home folder and the O state folder.
 
-.PARAMETER AgentProfile
-  project-o (default, the clean profiles) or own (your usual CLI settings): `o dispatch --profile`.
-
 .EXAMPLE
   pwsh scripts/release-gate.ps1
 .EXAMPLE
@@ -44,7 +41,6 @@
 param(
     [string]$O,
     [string]$Root = (Join-Path $env:SystemDrive 'project_O-release-gate'),
-    [ValidateSet('project-o', 'own')][string]$AgentProfile = 'project-o',
     [ValidateRange(1, 120)][int]$TimeoutMinutes = 20,
     [switch]$SkipManual
 )
@@ -129,7 +125,7 @@ function New-Plan([string]$Title, [object[]]$Cards) {
 }
 
 function Start-Plan([string]$Plan) {
-    $r = Invoke-O @('dispatch', '--profile', $AgentProfile, '--mode', 'normal', $Plan)
+    $r = Invoke-O @('dispatch', '--mode', 'normal', $Plan)
     Assert-O $r 'o dispatch'
     (ConvertFrom-JsonLine $r.Out).runId
 }
@@ -148,19 +144,8 @@ $ready = Invoke-Check '사전 조건' {
     Assert-O $about 'o about --json'
     $info = ConvertFrom-JsonLine $about.Out
     $state.Version = $info.version
-    if ($AgentProfile -eq 'project-o') {
-        $doctor = Invoke-O @('agents', 'doctor', '--json')  # exit 1 only means profile issues; read the JSON
-        $report = ConvertFrom-JsonLine $doctor.Out
-        foreach ($provider in 'claude', 'codex') {
-            $p = $report.profiles | Where-Object { $_.provider -eq $provider }
-            if ($p.loggedIn -ne $true) { throw "$provider is not logged in for the project-o profile: $($p.detail) (o agents login $provider)" }
-            foreach ($issue in $p.issues) { Write-Warning "$provider profile: $issue" }
-            if ($p.apiKeyEnv) { Write-Warning "${provider}: API key environment variables set ($($p.apiKeyEnv -join ', ')) — usage may bill the API" }
-        }
-    } else {
-        foreach ($tool in 'claude', 'codex') { if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool is not on PATH" } }
-    }
-    "o $($info.version) at $($script:OExe), profile $AgentProfile"
+    foreach ($tool in 'claude', 'codex') { if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool is not on PATH" } }
+    "o $($info.version) at $($script:OExe)"
 }
 if (-not $ready) {
     $results | Format-Table -AutoSize -Wrap | Out-Host

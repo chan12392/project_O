@@ -16,7 +16,7 @@ use o_core::run::events::{CardStatus, OEvent};
 use o_core::sys::js::{iso, parse_time};
 use o_core::run::plan::{Card, Plan, ProviderId};
 use o_core::run::input::RunInput;
-use o_core::run::mode::{RunMode, Profile};
+use o_core::run::mode::RunMode;
 use o_core::policy::LIMITS;
 use o_core::providers::LaunchSpec;
 use o_core::run::runner::{run_detached, run_input, run_plan, run_plan_in, Spawner, Workdir};
@@ -37,8 +37,8 @@ fn followup(home: &std::path::Path, source: &str, card: &str, text: &str) -> (St
     (id, captured.into_inner().unwrap().unwrap())
 }
 
-fn run_isolated(home: &std::path::Path, id: &str, plan: &Plan, clean: Option<&std::path::Path>, spawner: Arc<Spawner>) -> std::io::Result<CardStatus> {
-    run_input(&RunInput::new(home, id, plan, RunMode::of(Profile::of_clean(clean.is_some())), true, false), clean, spawner)
+fn run_isolated(home: &std::path::Path, id: &str, plan: &Plan, spawner: Arc<Spawner>) -> std::io::Result<CardStatus> {
+    run_input(&RunInput::new(home, id, plan, RunMode::default(), true, false), spawner)
 }
 
 fn main() {
@@ -102,7 +102,6 @@ fn main() {
         ("terminal card completion, approval, failure and stop", terminal_cards),
         #[cfg(windows)]
         ("terminal card rechecks consent at the start gate", terminal_consent_rechecked),
-        ("a clean Codex card without a passing sandbox check ends failed, unstarted", codex_sandbox_not_set_refused),
         ("a card's prompt skills and harness blocks are recorded by name", guides_recorded),
         ("non-Git handoffs deliver changes and refuse unsafe copies", non_git_handoffs),
         ("a file turned into a folder, or back, is handed off as the exact tree", file_folder_handoffs),
@@ -139,7 +138,7 @@ fn main() {
         ("a card starts after more than sixty cards today", starts_after_many_daily_starts),
         ("a stop request ends the cards still waiting", stop_request),
         ("a card waits in the queue while its provider is full, then runs", queue_then_run),
-        ("a clean run starts its cards with only the clean environment", clean_run),
+        ("cards run with the person's own setup and O's markers", own_setup_run),
         ("cards of one provider in one plan never take more than its slots", same_provider_slots_in_one_plan),
         ("a card's CLI inherits API key variables", api_keys_inherited),
         ("the subscription billing mode refuses a card whose CLI would get an API key", subscription_mode_refuses_api_keys),
@@ -165,7 +164,7 @@ fn agy_card_never_launches() {
     let flag = called.clone();
     let spawner: Arc<Spawner> = Arc::new(move |_, _| { flag.store(true, Ordering::SeqCst); Err(std::io::Error::other("unexpected launch")) });
     create_run(&home, "agy-off", &p).unwrap();
-    assert_eq!(run_plan(&home, "agy-off", &p, None, spawner).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan(&home, "agy-off", &p, spawner).unwrap(), CardStatus::Failed);
     assert!(read_events(&home, "agy-off").iter().any(|event| matches!(event, OEvent::CardEnd { result: Some(text), .. } if text.contains("o agy --workers on --ack"))));
     assert!(!called.load(Ordering::SeqCst));
     assert!(o_core::term::list(&home).unwrap().is_empty());
@@ -183,7 +182,7 @@ fn terminal_consent_rechecked() {
     let folder = home.with_file_name(format!("{}-term", home.file_name().unwrap().to_string_lossy())).join("terminal-consent/a");
     let spawner: Arc<Spawner> = Arc::new(|_, cwd| { let mut launch = o_core::sys::launch::Launch::new(std::env::current_exe()?); launch.current_dir(cwd); Ok(launch) });
     let worker_home = home.clone();
-    let worker = std::thread::spawn(move || run_plan(&worker_home, "terminal-consent", &p, None, spawner).unwrap());
+    let worker = std::thread::spawn(move || run_plan(&worker_home, "terminal-consent", &p, spawner).unwrap());
     let deadline = Instant::now() + Duration::from_secs(15);
     while !folder.join("delivery.json").exists() { assert!(Instant::now() < deadline); std::thread::sleep(Duration::from_millis(20)); }
     o_core::agents::agy::set(&home, o_core::agents::agy::Change { workers: Some(false), ..Default::default() }).unwrap();
@@ -214,7 +213,7 @@ fn terminal_cards() {
             Ok(launch)
         });
         let worker_home = home.clone();
-        let worker = std::thread::spawn(move || run_plan(&worker_home, "terminal-test", &p, None, spawner).unwrap());
+        let worker = std::thread::spawn(move || run_plan(&worker_home, "terminal-test", &p, spawner).unwrap());
         let deadline = Instant::now() + Duration::from_secs(20);
         let session = loop {
             if let Some(session) = o_core::term::list(&home).unwrap().into_iter().next() { break session; }
@@ -327,7 +326,7 @@ fn followup_resumes_workspace() {
         std::fs::write(PathBuf::from(cwd).join("file.txt"), "changed").unwrap();
         fake_cli(|_| vec![r#"{"type":"system","subtype":"init","session_id":"s1"}"#, r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#])(spec, cwd)
     });
-    assert_eq!(run_isolated(&home, "original", &initial, None, original).unwrap(), CardStatus::Done);
+    assert_eq!(run_isolated(&home, "original", &initial, original).unwrap(), CardStatus::Done);
     o_core::run::store::append_event(&home, "original", &OEvent::RunBranch { at: iso(Utc::now()), branch: "younchan-example".into() }).unwrap();
     mark_active(&home, &ActiveMarker { run_id: "original".into(), card_id: "a".into(), provider: ProviderId::Claude, pid: std::process::id() }).unwrap();
     assert!(o_core::run::followup::target(&home, "original", "a").is_err());
@@ -350,7 +349,7 @@ fn followup_resumes_workspace() {
         assert!(spec.stdin.as_ref().unwrap().contains("다시 확인해 주세요"));
         quiet()(spec, cwd)
     });
-    let result = run_input(&approved, None, resume).unwrap();
+    let result = run_input(&approved, resume).unwrap();
     std::fs::write(&source_plan, history).unwrap();
     assert_eq!(result, CardStatus::Done, "{:?}", read_events(&home, &id));
     let events = read_events(&home, &id);
@@ -407,7 +406,7 @@ fn followup_after_dead_runner_starts_fresh() {
         assert!(spec.stdin.as_ref().unwrap().contains("이어서 해 주세요"));
         vec![r#"{"type":"system","subtype":"init","session_id":"s2"}"#, r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#]
     });
-    assert_eq!(run_input(&approved, None, fresh).unwrap(), CardStatus::Done, "{:?}", read_events(&home, &id));
+    assert_eq!(run_input(&approved, fresh).unwrap(), CardStatus::Done, "{:?}", read_events(&home, &id));
     let sessions: Vec<String> = read_events(&home, &id).into_iter().filter_map(|e| match e { OEvent::CardSession { session_id, .. } => Some(session_id), _ => None }).collect();
     assert_eq!(sessions, ["s2"]);
     // The next follow-up resumes the new session.
@@ -451,10 +450,10 @@ fn fresh_followup_locks_do_not_collide() {
                 assert!(!spec.args.iter().any(|a| a == "--resume"));
                 vec![r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#]
             });
-            assert_eq!(run_input(&inner, None, fresh_cli).unwrap(), CardStatus::Done, "{:?}", read_events(&nested_home, &inner_id));
+            assert_eq!(run_input(&inner, fresh_cli).unwrap(), CardStatus::Done, "{:?}", read_events(&nested_home, &inner_id));
             vec![r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#]
         });
-        assert_eq!(run_input(&outer, None, outer_cli).unwrap(), CardStatus::Done, "{:?}", read_events(&home, &outer_id));
+        assert_eq!(run_input(&outer, outer_cli).unwrap(), CardStatus::Done, "{:?}", read_events(&home, &outer_id));
     }
 }
 
@@ -480,7 +479,7 @@ fn isolated_copies() {
         observed.lock().unwrap().insert(id, cwd.to_string_lossy().into_owned());
         inner(spec, &cwd.to_string_lossy())
     });
-    assert_eq!(run_isolated(&home, "copies", &p, None, spawner).unwrap(), CardStatus::Done);
+    assert_eq!(run_isolated(&home, "copies", &p, spawner).unwrap(), CardStatus::Done);
     let paths = paths.lock().unwrap();
     assert_ne!(paths["a"], paths["b"]);
     assert_eq!(std::fs::read_to_string(project.join("src/game.py")).unwrap(), "original\n");
@@ -492,7 +491,7 @@ fn isolated_copies() {
     create_run(&home, "nested", &p).unwrap();
     std::fs::write(o_core::run::store::run_dir(&home, "nested").join("isolated-worktrees"), "").unwrap();
     let never: Arc<Spawner> = Arc::new(|_, _| panic!("nested repository must not start"));
-    assert_eq!(run_isolated(&home, "nested", &p, None, never).unwrap(), CardStatus::Failed);
+    assert_eq!(run_isolated(&home, "nested", &p, never).unwrap(), CardStatus::Failed);
     assert!(read_events(&home, "nested").iter().any(|e| matches!(e, OEvent::CardEnd { result: Some(reason), .. } if reason.contains("중첩 Git"))));
 }
 
@@ -551,7 +550,7 @@ fn isolated_worktrees() {
         observed.lock().unwrap().insert(id, cwd.into());
         inner(spec, cwd)
     });
-    assert_eq!(run_isolated(&home, "isolated", &p, None, spawner).unwrap(), CardStatus::Done);
+    assert_eq!(run_isolated(&home, "isolated", &p, spawner).unwrap(), CardStatus::Done);
     let paths = paths.lock().unwrap();
     assert_ne!(paths["a"], paths["b"]);
     assert_eq!(std::fs::read_to_string(project.join("shared.txt")).unwrap(), "base\n");
@@ -564,7 +563,7 @@ fn isolated_worktrees() {
     let launched = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&launched);
     let never: Arc<Spawner> = Arc::new(move |_, _| { seen.store(true, Ordering::SeqCst); Err(std::io::Error::other("must not start")) });
-    assert_eq!(run_isolated(&home, "dirty", &p, None, never).unwrap(), CardStatus::Failed);
+    assert_eq!(run_isolated(&home, "dirty", &p, never).unwrap(), CardStatus::Failed);
     assert!(!launched.load(Ordering::SeqCst));
     assert_eq!(std::fs::read_to_string(project.join("shared.txt")).unwrap(), "user change\n");
     assert!(read_events(&home, "dirty").iter().any(|e| matches!(e, OEvent::CardEnd { result: Some(reason), .. } if reason.contains("커밋하지 않은"))));
@@ -630,7 +629,7 @@ fn file_folder_handoffs() {
             }
             inner(spec, cwd)
         });
-        assert_eq!(run_isolated(&home, "swap", &p, None, spawner).unwrap(), CardStatus::Done, "{scenario}: {:?}", read_events(&home, "swap"));
+        assert_eq!(run_isolated(&home, "swap", &p, spawner).unwrap(), CardStatus::Done, "{scenario}: {:?}", read_events(&home, "swap"));
         assert!(started.load(Ordering::SeqCst), "{scenario}");
     }
 }
@@ -695,7 +694,7 @@ fn unsafe_handoffs() {
             inner(spec, &cwd.to_string_lossy())
         });
         let unchanged = scenario == "non-git-unchanged";
-        assert_eq!(run_isolated(&home, "unsafe", &p, None, spawner).unwrap(), if unchanged { CardStatus::Done } else { CardStatus::Failed }, "{scenario}");
+        assert_eq!(run_isolated(&home, "unsafe", &p, spawner).unwrap(), if unchanged { CardStatus::Done } else { CardStatus::Failed }, "{scenario}");
         assert_eq!(launched.load(Ordering::SeqCst), unchanged, "{scenario}");
         if !unchanged { assert!(read_events(&home, "unsafe").iter().any(|event| matches!(event, OEvent::CardEnd { card_id, status: CardStatus::Failed, result: Some(reason), .. } if card_id == "c" && reason.contains("인계 실패"))), "{scenario}"); }
         if scenario == "base-change" { assert_eq!(std::fs::read_to_string(project.join("user.txt")).unwrap(), "human"); }
@@ -768,7 +767,7 @@ fn non_git_handoffs() {
             inner(spec, &cwd.to_string_lossy())
         });
         let succeeds = matches!(scenario, "changes" | "independent");
-        assert_eq!(run_isolated(&home, "copy-handoff", &p, None, spawner).unwrap(), if succeeds { CardStatus::Done } else { CardStatus::Failed }, "{scenario}");
+        assert_eq!(run_isolated(&home, "copy-handoff", &p, spawner).unwrap(), if succeeds { CardStatus::Done } else { CardStatus::Failed }, "{scenario}");
         assert_eq!(launched.load(Ordering::SeqCst), succeeds, "{scenario}");
         if scenario == "changes" {
             assert_eq!(std::fs::read(run.join("handoff-2/edit")).unwrap(), b"base");
@@ -810,7 +809,7 @@ fn isolated_worktrees_refuse_submodules() {
     let launched = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&launched);
     let never: Arc<Spawner> = Arc::new(move |_, _| { seen.store(true, Ordering::SeqCst); Err(std::io::Error::other("must not start")) });
-    assert_eq!(run_isolated(&home, "submodule", &p, None, never).unwrap(), CardStatus::Failed);
+    assert_eq!(run_isolated(&home, "submodule", &p, never).unwrap(), CardStatus::Failed);
     assert!(!launched.load(Ordering::SeqCst));
     assert!(read_events(&home, "submodule").iter().any(|e| matches!(e, OEvent::CardEnd { result: Some(reason), .. } if reason.contains("서브모듈") && reason.contains("vendor/lib"))));
     assert!(!home.with_file_name("state-worktrees").join("submodule").join("1").exists());
@@ -827,7 +826,7 @@ fn isolated_worktrees_refuse_submodules() {
     let started = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&started);
     let spawner: Arc<Spawner> = Arc::new(move |_, _| { seen.store(true, Ordering::SeqCst); Err(std::io::Error::other("fixture stops here")) });
-    let _ = run_isolated(&home, "beside-submodule", &app, None, spawner);
+    let _ = run_isolated(&home, "beside-submodule", &app, spawner);
     assert!(started.load(Ordering::SeqCst));
 }
 
@@ -849,7 +848,7 @@ fn failed_log() {
             Ok(command)
         });
         let start = std::time::Instant::now();
-        assert_eq!(run_plan(&home, "bad-log", &p, None, spawner).unwrap(), CardStatus::Failed);
+        assert_eq!(run_plan(&home, "bad-log", &p, spawner).unwrap(), CardStatus::Failed);
         assert!(start.elapsed() < Duration::from_secs(10));
         assert!(!launched.load(Ordering::SeqCst));
         assert!(active_markers(&home).is_empty());
@@ -865,7 +864,7 @@ fn raw_output_preserved() {
         command.current_dir(cwd).arg("--fake-raw");
         Ok(command)
     });
-    assert_eq!(run_plan(&home, "raw", &p, None, spawner).unwrap(), CardStatus::Done);
+    assert_eq!(run_plan(&home, "raw", &p, spawner).unwrap(), CardStatus::Done);
     let raw = std::fs::read(o_core::run::store::run_dir(&home, "raw").join("cards/a.raw.jsonl")).unwrap();
     assert_eq!(raw, b"\xff\r\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}\r\n");
 }
@@ -892,7 +891,7 @@ fn dependency_result_limit() {
             command.current_dir(cwd).env(FAKE, serde_json::to_string(&vec![line]).unwrap());
             Ok(command)
         });
-        assert_eq!(run_plan(&home, run, &p, None, spawner).unwrap(), expected);
+        assert_eq!(run_plan(&home, run, &p, spawner).unwrap(), expected);
         assert_eq!(seen.load(Ordering::SeqCst), expected == CardStatus::Done);
     }
 }
@@ -910,7 +909,7 @@ fn dependency_order() {
         if spec.stdin.as_deref().is_some_and(|s| s.contains("[선행 작업 결과") && s.contains("first")) { observed.store(true, Ordering::SeqCst); }
         vec![r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#]
     });
-    assert_eq!(run_plan(&home, "graph-ok", &p, None, spawner).unwrap(), CardStatus::Done);
+    assert_eq!(run_plan(&home, "graph-ok", &p, spawner).unwrap(), CardStatus::Done);
     assert!(received.load(Ordering::SeqCst));
     let events = read_events(&home, "graph-ok");
     let first_end = events.iter().position(|e| matches!(e, OEvent::CardEnd { card_id, status: CardStatus::Done, .. } if card_id == "first")).unwrap();
@@ -919,7 +918,7 @@ fn dependency_order() {
 
     create_run(&home, "graph-fail", &p).unwrap();
     let fail: Arc<Spawner> = Arc::new(|_, _| Err(std::io::Error::other("fake failure")));
-    assert_eq!(run_plan(&home, "graph-fail", &p, None, fail).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan(&home, "graph-fail", &p, fail).unwrap(), CardStatus::Failed);
     let events = read_events(&home, "graph-fail");
     assert!(!events.iter().any(|e| matches!(e, OEvent::CardStart { card_id, .. } if card_id == "second")));
     assert!(events.iter().any(|e| matches!(e, OEvent::CardEnd { card_id, status: CardStatus::Failed, .. } if card_id == "second")));
@@ -935,7 +934,7 @@ fn devin_transcript() {
         command.current_dir(cwd).args(["--fake-devin", &spec.args[export + 1]]);
         Ok(command)
     });
-    assert_eq!(run_plan(&home, "devin", &p, None, spawner).unwrap(), CardStatus::Done);
+    assert_eq!(run_plan(&home, "devin", &p, spawner).unwrap(), CardStatus::Done);
     let events = read_events(&home, "devin");
     assert!(events.iter().any(|e| matches!(e, OEvent::CardTool { name, .. } if name == "read")));
     assert!(events.iter().any(|e| matches!(e, OEvent::CardEnd { result: Some(result), .. } if result == "작업 완료")));
@@ -985,7 +984,7 @@ fn rejected_plan_records_reason() {
     let mut p = plan(vec![card("a", ProviderId::Claude, "test")]);
     p.project = home.join("missing-project").to_string_lossy().into_owned();
     create_run(&home, "rejected", &p).unwrap();
-    assert!(run_detached(&RunInput::new(&home, "rejected", &p, RunMode::of(Profile::Own), false, false)).is_err());
+    assert!(run_detached(&RunInput::new(&home, "rejected", &p, RunMode::default(), false, false)).is_err());
     let events = read_events(&home, "rejected");
     assert!(matches!(events.as_slice(), [OEvent::RunStart { cards, .. }, OEvent::RunBlocked { violations, .. }, OEvent::RunEnd { status: CardStatus::Failed, .. }] if cards.is_empty() && !violations.is_empty()));
 }
@@ -1002,7 +1001,6 @@ fn parallel_and_limit() {
         &home,
         "r1",
         &p,
-        None,
         fake_cli(|spec| {
             if spec.bin == "claude" {
                 vec![
@@ -1033,55 +1031,6 @@ fn parallel_and_limit() {
 
 /// #37: OpenCode loads `opencode.json(c)` and `.opencode/` (plugins too) from the folder up to the
 /// root, so a card without YOLO is refused when the project or a parent has one.
-/// ADR-0040: checked again right before the start, so a run checked earlier (or a follow-up)
-/// never starts a Codex card that would end "done" having changed nothing.
-fn codex_sandbox_not_set_refused() {
-    if !cfg!(windows) {
-        return;
-    }
-    let fixture = temp_home();
-    let home = fixture.join("state");
-    let root = fixture.join("agents");
-    let p = plan(vec![card("a", ProviderId::Codex, "x")]);
-    let launched = Arc::new(AtomicBool::new(false));
-    let seen = Arc::clone(&launched);
-    let spawner: Arc<Spawner> = Arc::new(move |_: &LaunchSpec, _: &str| {
-        seen.store(true, Ordering::SeqCst);
-        Err(std::io::Error::other("fake start"))
-    });
-    create_run(&home, "cx-unset", &p).unwrap();
-    assert_eq!(run_plan(&home, "cx-unset", &p, Some(&root), Arc::clone(&spawner)).unwrap(), CardStatus::Failed);
-    assert!(!launched.load(Ordering::SeqCst));
-    assert!(read_events(&home, "cx-unset").iter().any(|e| matches!(e, OEvent::CardEnd { status: CardStatus::Failed, result: Some(reason), .. } if reason == o_core::providers::codex::SANDBOX_NOT_SET)));
-    let view = o_core::run::snapshot::snapshot(&read_events(&home, "cx-unset")).unwrap();
-    assert_eq!(view.cards[0].state, o_core::run::snapshot::CardState::Failed);
-
-    // The person's own setup is not refused.
-    create_run(&home, "cx-own", &p).unwrap();
-    run_plan(&home, "cx-own", &p, None, Arc::clone(&spawner)).unwrap();
-    assert!(launched.swap(false, Ordering::SeqCst));
-
-    // The selection alone does not start it (ADR-0040 개정 1): no check passed yet, or the last one
-    // failed, ends the card with that reason. (A passing record is decided in tests/policy.rs and
-    // the codex_sandbox unit tests, where the Codex version is injected.)
-    use o_core::providers::codex_sandbox::{self, Record, NOT_CHECKED};
-    let profile = o_core::agents::clean::profile_home(&root, ProviderId::Codex);
-    std::fs::create_dir_all(profile.join(".codex")).unwrap();
-    std::fs::write(profile.join(".codex").join("config.toml"), "[windows]\nsandbox = \"unelevated\"\n").unwrap();
-    let failed = Record { ok: false, version: "codex-cli 1.0.0".into(), config_hash: codex_sandbox::config_hash(&profile), checked_at: "2026-11-10T00:00:00.000Z".into(), detail: "Codex가 멈췄습니다".into() };
-    for (run, record) in [("cx-set", None), ("cx-failed", Some(failed))] {
-        if let Some(record) = &record { codex_sandbox::write_record(&profile, record).unwrap(); }
-        create_run(&home, run, &p).unwrap();
-        assert_eq!(run_plan(&home, run, &p, Some(&root), Arc::clone(&spawner)).unwrap(), CardStatus::Failed);
-        assert!(!launched.load(Ordering::SeqCst), "{run}");
-        let reason = read_events(&home, run).iter().find_map(|e| match e { OEvent::CardEnd { result: Some(reason), .. } => Some(reason.clone()), _ => None }).unwrap();
-        match &record {
-            None => assert_eq!(reason, NOT_CHECKED),
-            Some(record) => assert_eq!(reason, codex_sandbox::failed_reason(record)),
-        }
-    }
-}
-
 fn opencode_project_config_refused() {
     let fixture = temp_home();
     let home = fixture.join("state");
@@ -1099,19 +1048,19 @@ fn opencode_project_config_refused() {
         Err(std::io::Error::other("fake start"))
     });
     create_run(&home, "oc-parent", &p).unwrap();
-    assert_eq!(run_plan(&home, "oc-parent", &p, None, Arc::clone(&spawner)).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan(&home, "oc-parent", &p, Arc::clone(&spawner)).unwrap(), CardStatus::Failed);
     assert!(!launched.load(Ordering::SeqCst));
     assert!(read_events(&home, "oc-parent").iter().any(|e| matches!(e, OEvent::CardEnd { result: Some(reason), .. } if reason.contains(".opencode") && reason.contains("OpenCode 카드를 시작하지 않았습니다"))));
 
     std::fs::remove_dir_all(fixture.join(".opencode")).unwrap();
     std::fs::write(project.join("opencode.jsonc"), "{}\n").unwrap();
     create_run(&home, "oc-project", &p).unwrap();
-    assert_eq!(run_plan(&home, "oc-project", &p, None, Arc::clone(&spawner)).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan(&home, "oc-project", &p, Arc::clone(&spawner)).unwrap(), CardStatus::Failed);
     assert!(!launched.load(Ordering::SeqCst));
 
     std::fs::remove_file(project.join("opencode.jsonc")).unwrap();
     create_run(&home, "oc-clean", &p).unwrap();
-    run_plan(&home, "oc-clean", &p, None, spawner).unwrap();
+    run_plan(&home, "oc-clean", &p, spawner).unwrap();
     assert!(launched.load(Ordering::SeqCst));
 }
 
@@ -1134,15 +1083,15 @@ fn codex_project_config_refused() {
         inner(spec, cwd)
     });
     create_run(&home, "cx-project", &p).unwrap();
-    assert_eq!(run_plan(&home, "cx-project", &p, None, Arc::clone(&spawner)).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan(&home, "cx-project", &p, Arc::clone(&spawner)).unwrap(), CardStatus::Failed);
     assert!(!launched.load(Ordering::SeqCst));
     assert!(read_events(&home, "cx-project").iter().any(|e| matches!(e, OEvent::CardEnd { result: Some(reason), .. } if reason.contains("프로젝트 Codex"))));
     std::fs::write(project.join(".codex/config.toml"), "include_collaboration_mode_instructions=false\n[agents]\nenabled=false\n[features]\nmulti_agent=false\n").unwrap();
     create_run(&home, "cx-clean", &p).unwrap();
-    assert_eq!(run_plan(&home, "cx-clean", &p, None, Arc::clone(&spawner)).unwrap(), CardStatus::Done);
+    assert_eq!(run_plan(&home, "cx-clean", &p, Arc::clone(&spawner)).unwrap(), CardStatus::Done);
     std::fs::remove_file(project.join(".codex/config.toml")).unwrap();
     create_run(&home, "cx-hooks-only", &p).unwrap();
-    assert_eq!(run_plan(&home, "cx-hooks-only", &p, None, spawner).unwrap(), CardStatus::Done);
+    assert_eq!(run_plan(&home, "cx-hooks-only", &p, spawner).unwrap(), CardStatus::Done);
     assert!(launched.load(Ordering::SeqCst));
 }
 
@@ -1158,7 +1107,7 @@ fn cooling_down() {
         seen.store(true, Ordering::SeqCst);
         inner(spec, cwd)
     });
-    run_plan(&home, "r2", &p, None, spawner).unwrap();
+    run_plan(&home, "r2", &p, spawner).unwrap();
     assert!(!launched.load(Ordering::SeqCst));
     assert_eq!(started_on(&home, Utc::now()).unwrap(), 0);
     assert_eq!(ends_of(&home, "r2"), BTreeMap::from([("a".into(), CardStatus::Failed)]));
@@ -1171,7 +1120,7 @@ fn starts_after_many_daily_starts() {
     }
     let p = plan(vec![card("a", ProviderId::Claude, "x")]);
     create_run(&home, "r3", &p).unwrap();
-    assert_eq!(run_plan(&home, "r3", &p, None, quiet()).unwrap(), CardStatus::Done);
+    assert_eq!(run_plan(&home, "r3", &p, quiet()).unwrap(), CardStatus::Done);
     assert_eq!(ends_of(&home, "r3"), BTreeMap::from([("a".into(), CardStatus::Done)]));
     assert_eq!(started_on(&home, Utc::now()).unwrap(), 76);
 }
@@ -1181,7 +1130,7 @@ fn stop_request() {
     let p = plan(vec![card("a", ProviderId::Codex, "x")]);
     create_run(&home, "r4", &p).unwrap();
     request_stop(&home, "r4").unwrap();
-    assert_eq!(run_plan(&home, "r4", &p, None, quiet()).unwrap(), CardStatus::Stopped);
+    assert_eq!(run_plan(&home, "r4", &p, quiet()).unwrap(), CardStatus::Stopped);
     assert_eq!(ends_of(&home, "r4"), BTreeMap::from([("a".into(), CardStatus::Stopped)]));
 }
 
@@ -1193,7 +1142,7 @@ fn guides_recorded() {
     std::fs::write(blocks.join("index.json"), r#"[{"name":"check","path":"check.md","triggers":["test"]}]"#).unwrap();
     let p = plan(vec![card("a", ProviderId::Codex, "run the test"), card("b", ProviderId::Codex, "write docs")]);
     create_run(&home, "guides", &p).unwrap();
-    run_plan(&home, "guides", &p, None, quiet()).unwrap();
+    run_plan(&home, "guides", &p, quiet()).unwrap();
     let guides: Vec<(String, Vec<String>, Vec<String>)> = read_events(&home, "guides").into_iter().filter_map(|e| match e {
         OEvent::CardGuides { card_id, skills, harness, .. } => Some((card_id, skills, harness)),
         _ => None,
@@ -1225,7 +1174,7 @@ fn queue_then_run() {
             clear_active(&freeing, "other", &format!("b{i}"));
         }
     });
-    run_plan(&home, "r5", &p, None, fake_cli(|_| vec![r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#])).unwrap();
+    run_plan(&home, "r5", &p, fake_cli(|_| vec![r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#])).unwrap();
     freer.join().unwrap();
     let kinds: Vec<&str> = read_events(&home, "r5").iter().map(OEvent::kind).collect();
     let at = |k: &str| kinds.iter().position(|x| *x == k).unwrap();
@@ -1233,13 +1182,12 @@ fn queue_then_run() {
     assert_eq!(ends_of(&home, "r5"), BTreeMap::from([("a".into(), CardStatus::Done)]));
 }
 
-fn clean_run() {
+fn own_setup_run() {
+    // ADR-0052: every card runs with the person's own setup. The card still gets O's markers,
+    // its home is the person's own, and no card is told it differs from the others.
     let home = temp_home();
-    let root = home.join("agents");
     let dump = home.join("env.json");
     let devin_dump = home.join("devin-env.json");
-    std::env::set_var("ORCA_TERMINAL_ID", "t1");
-    std::env::set_var("BEAKHO_RELEASE", "pinned");
     let p = plan(vec![card("a", ProviderId::Claude, "x"), card("b", ProviderId::Devin, "x")]);
     create_run(&home, "r6", &p).unwrap();
     let target = dump.clone();
@@ -1249,26 +1197,18 @@ fn clean_run() {
         command.current_dir(cwd).arg(DUMP_ENV).arg(if spec.bin == "devin" { &devin_target } else { &target });
         Ok(command)
     });
-    assert_eq!(run_plan(&home, "r6", &p, Some(&root), spawner).unwrap(), CardStatus::Done);
-    let env: BTreeMap<String, String> = serde_json::from_str(&std::fs::read_to_string(&dump).unwrap()).unwrap();
-    let get = |name: &str| env.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
-    let profile = root.join("claude").join("home");
-    assert_eq!(get("O_RUN_ID").as_deref(), Some("r6"));
-    assert_eq!(get("O_CARD_ID").as_deref(), Some("a"));
-    assert_eq!(get("USERPROFILE"), Some(profile.to_string_lossy().into_owned()));
-    assert_eq!(get("CLAUDE_CONFIG_DIR"), Some(profile.join(".claude").to_string_lossy().into_owned()));
-    assert!(get("PATH").is_some());
-    assert!(get("ORCA_TERMINAL_ID").is_none() && get("BEAKHO_RELEASE").is_none());
-    let devin_env: BTreeMap<String, String> = serde_json::from_str(&std::fs::read_to_string(devin_dump).unwrap()).unwrap();
-    // Devin keeps the person's own home (it cannot move its settings), not the rest of the
-    // runner's environment (ADR-0043).
-    let devin = |name: &str| devin_env.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
-    assert!(devin("ORCA_TERMINAL_ID").is_none() && devin("BEAKHO_RELEASE").is_none());
-    assert!(devin("PATH").is_some());
-    assert_ne!(devin("USERPROFILE"), Some(profile.to_string_lossy().into_owned()));
-    assert_eq!(devin("O_CARD_ID").as_deref(), Some("b"));
-    assert!(read_events(&home, "r6").iter().any(|e| matches!(e, OEvent::CardTool { card_id, summary, .. } if card_id == "b" && summary == o_core::providers::devin::OWN_PROFILE_NOTICE)));
-    assert!(profile.join(".claude").join("settings.json").is_file());
+    assert_eq!(run_plan(&home, "r6", &p, spawner).unwrap(), CardStatus::Done);
+    let own_home = std::env::var("USERPROFILE").ok();
+    for (path, card) in [(&dump, "a"), (&devin_dump, "b")] {
+        let env: BTreeMap<String, String> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let get = |name: &str| env.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
+        assert_eq!(get("O_RUN_ID").as_deref(), Some("r6"));
+        assert_eq!(get("O_CARD_ID").as_deref(), Some(card));
+        assert!(get("PATH").is_some());
+        assert_eq!(get("USERPROFILE"), own_home, "{card}");
+        assert!(get("CLAUDE_CONFIG_DIR").is_none_or(|dir| !dir.contains("project_O-agents")), "{card}");
+    }
+    assert!(!home.join("agents").exists());
 }
 
 /// One plan with more cards of a provider than its slots: the extra card waits even
@@ -1288,7 +1228,7 @@ fn same_provider_slots_in_one_plan() {
         std::thread::sleep(Duration::from_millis(300));
         inner(spec, cwd)
     });
-    assert_eq!(run_plan(&home, "r10", &p, None, spawner).unwrap(), CardStatus::Done);
+    assert_eq!(run_plan(&home, "r10", &p, spawner).unwrap(), CardStatus::Done);
     let queued = read_events(&home, "r10").iter().filter(|e| matches!(e, OEvent::CardQueued { .. })).count();
     assert_eq!(queued, 1);
     assert!(active_markers(&home).is_empty());
@@ -1337,7 +1277,7 @@ fn run_together(home: &std::path::Path, plans: Vec<(&'static str, Plan)>, spawne
             let (home, barrier, spawner) = (home.to_path_buf(), Arc::clone(&barrier), Arc::clone(&spawner));
             std::thread::spawn(move || {
                 barrier.wait();
-                run_plan(&home, run_id, &p, None, spawner).unwrap();
+                run_plan(&home, run_id, &p, spawner).unwrap();
             })
         })
         .collect();
@@ -1392,7 +1332,7 @@ fn failed_start_gives_back() {
     let p = plan(vec![card("a", ProviderId::Claude, "x")]);
     create_run(&home, "re", &p).unwrap();
     let spawner: Arc<Spawner> = Arc::new(|_: &LaunchSpec, _: &str| Err(std::io::Error::other("없음")));
-    assert_eq!(run_plan(&home, "re", &p, None, spawner).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan(&home, "re", &p, spawner).unwrap(), CardStatus::Failed);
     assert_eq!(started_on(&home, Utc::now()).unwrap(), 0);
     assert!(o_core::run::store::policy_context(&home, Utc::now()).unwrap().active_by_provider.values().all(|n| *n == 0));
 }
@@ -1411,7 +1351,7 @@ fn stop_while_starting() {
         Ok(command)
     });
     let started = std::time::Instant::now();
-    assert_eq!(run_plan(&home, "rs", &p, None, spawner).unwrap(), CardStatus::Stopped);
+    assert_eq!(run_plan(&home, "rs", &p, spawner).unwrap(), CardStatus::Stopped);
     assert!(started.elapsed() < Duration::from_secs(10), "the CLI ran on for {:?} after the stop", started.elapsed());
     assert_eq!(ends_of(&home, "rs"), BTreeMap::from([("a".into(), CardStatus::Stopped)]));
     assert!(active_markers(&home).is_empty());
@@ -1436,7 +1376,7 @@ fn cards_run_in_the_checked_folder() {
     });
     let to = checked.clone();
     let workdir = Workdir { checked: checked.clone(), resolve: Arc::new(move |_: &str| to.clone()) };
-    run_plan_in(&home, "rw", &p, None, spawner, workdir).unwrap();
+    run_plan_in(&home, "rw", &p, spawner, workdir).unwrap();
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].0, checked);
@@ -1461,7 +1401,7 @@ fn a_link_swapped_after_the_check_is_refused() {
     let checked = home.join("project").to_string_lossy().into_owned();
     let elsewhere = std::env::temp_dir().to_string_lossy().into_owned();
     let workdir = Workdir { checked, resolve: Arc::new(move |_: &str| elsewhere.clone()) };
-    assert_eq!(run_plan_in(&home, "rx", &p, None, spawner, workdir).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan_in(&home, "rx", &p, spawner, workdir).unwrap(), CardStatus::Failed);
     assert!(!launched.load(Ordering::SeqCst));
     let refused = read_events(&home, "rx").into_iter().any(|e| matches!(e, OEvent::CardEnd { result: Some(r), .. } if r.contains("정책 검사 뒤")));
     assert!(refused);
@@ -1472,7 +1412,7 @@ fn a_link_swapped_after_the_check_is_refused() {
     let checked = home.join("project").to_string_lossy().into_owned();
     let elsewhere = std::env::temp_dir().to_string_lossy().into_owned();
     let workdir = Workdir { checked, resolve: Arc::new(move |_: &str| elsewhere.clone()) };
-    assert_eq!(run_plan_in(&home, "rx-isolated", &p, None, quiet(), workdir).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan_in(&home, "rx-isolated", &p, quiet(), workdir).unwrap(), CardStatus::Failed);
     assert!(read_events(&home, "rx-isolated").iter().any(|e| matches!(e, OEvent::CardEnd { result: Some(r), .. } if r.contains("정책 검사 뒤"))));
 }
 
@@ -1492,7 +1432,7 @@ fn api_keys_inherited() {
         Ok(command)
     });
     // The fake answers in Claude's stream format, so only the Claude card ends done; both dump their environment.
-    run_plan(&home, "r9", &p, None, spawner).unwrap();
+    run_plan(&home, "r9", &p, spawner).unwrap();
     for (name, _) in vars {
         std::env::remove_var(name);
     }
@@ -1525,7 +1465,7 @@ fn subscription_mode_refuses_api_keys() {
     let p = plan(vec![card("a", ProviderId::Claude, "x")]);
     billing::write_mode(&home, "subscription").unwrap();
     create_run(&home, "bill-sub", &p).unwrap();
-    assert_eq!(run_plan(&home, "bill-sub", &p, None, with_key(false)).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan(&home, "bill-sub", &p, with_key(false)).unwrap(), CardStatus::Failed);
     let events = read_events(&home, "bill-sub");
     let reason = events.iter().find_map(|e| match e { OEvent::CardEnd { result: Some(text), .. } => Some(text.clone()), _ => None }).unwrap();
     assert!(reason.contains("구독만") && reason.contains("ANTHROPIC_API_KEY") && reason.contains("o billing --warn"), "{reason}");
@@ -1533,11 +1473,11 @@ fn subscription_mode_refuses_api_keys() {
     assert_eq!(started_on(&home, Utc::now()).unwrap(), 0);
 
     create_run(&home, "bill-sub-clear", &p).unwrap();
-    assert_eq!(run_plan(&home, "bill-sub-clear", &p, None, with_key(true)).unwrap(), CardStatus::Done);
+    assert_eq!(run_plan(&home, "bill-sub-clear", &p, with_key(true)).unwrap(), CardStatus::Done);
 
     billing::write_mode(&home, "warn").unwrap();
     create_run(&home, "bill-warn", &p).unwrap();
-    assert_eq!(run_plan(&home, "bill-warn", &p, None, with_key(false)).unwrap(), CardStatus::Done);
+    assert_eq!(run_plan(&home, "bill-warn", &p, with_key(false)).unwrap(), CardStatus::Done);
 }
 
 use std::sync::Mutex;
@@ -1577,7 +1517,7 @@ fn budget_lowers_effort() {
         log.lock().unwrap().insert(spec.env["O_CARD_ID"].clone(), spec.args.clone());
         inner(spec, cwd)
     });
-    run_plan(&home, "r7", &p, None, spawner).unwrap();
+    run_plan(&home, "r7", &p, spawner).unwrap();
 
     let adjusted: BTreeMap<String, (Option<String>, String)> = read_events(&home, "r7")
         .into_iter()
@@ -1617,7 +1557,7 @@ fn budget_over_refuses() {
         seen.store(true, Ordering::SeqCst);
         inner(spec, cwd)
     });
-    assert_eq!(run_plan(&home, "r8", &p, None, spawner).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan(&home, "r8", &p, spawner).unwrap(), CardStatus::Failed);
     assert!(!launched.load(Ordering::SeqCst));
     let refused = read_events(&home, "r8").into_iter().any(|e| matches!(e, OEvent::CardEnd { result: Some(r), .. } if r.contains("사용 예산을 다 썼습니다")));
     assert!(refused);
@@ -1638,7 +1578,7 @@ fn budget_off_keeps_effort_and_refuses_nothing() {
         *seen.lock().unwrap() = spec.args.clone();
         inner(spec, cwd)
     });
-    let status = run_plan(&home, "off", &p, None, spawner).unwrap();
+    let status = run_plan(&home, "off", &p, spawner).unwrap();
     assert_eq!(status, CardStatus::Done, "{:?}", read_events(&home, "off"));
     assert!(launched.lock().unwrap().iter().any(|a| a == "model_reasoning_effort=xhigh"));
     assert!(!read_events(&home, "off").iter().any(|e| matches!(e, OEvent::CardBudget { .. })));
@@ -1649,7 +1589,7 @@ fn budget_off_keeps_effort_and_refuses_nothing() {
     o_core::usage::budget::write_enabled(&spent_home, false).unwrap();
     create_run(&spent_home, "spent", &p).unwrap();
     let inner = fake_cli(|_| vec![r#"{"type":"turn.completed"}"#]);
-    assert_eq!(run_plan(&spent_home, "spent", &p, None, inner).unwrap(), CardStatus::Done, "{:?}", read_events(&spent_home, "spent"));
+    assert_eq!(run_plan(&spent_home, "spent", &p, inner).unwrap(), CardStatus::Done, "{:?}", read_events(&spent_home, "spent"));
 }
 
 /// A git project whose own build output must survive the run, with `target` and `node_modules`
@@ -1702,7 +1642,7 @@ fn isolated_worktrees_share_one_build_cache() {
         std::fs::write(dir.join("shared.txt"), format!("{id}\n")).unwrap();
         inner(spec, cwd)
     });
-    assert_eq!(run_isolated(&home, "cache", &p, None, spawner).unwrap(), CardStatus::Done);
+    assert_eq!(run_isolated(&home, "cache", &p, spawner).unwrap(), CardStatus::Done);
     let (cache, spaces) = (cache.lock().unwrap(), spaces.lock().unwrap());
     let target = cache.get("a").cloned().unwrap_or_default();
     assert_eq!(target, cache.get("b").cloned().unwrap_or_default(), "분리한 카드는 하나의 캐시에 빌드해야 합니다");
@@ -1744,7 +1684,7 @@ fn a_followup_keeps_its_worktrees_build_output() {
     });
     let worker_home = home.clone();
     let worker_plan = p.clone();
-    let worker = std::thread::spawn(move || run_isolated(&worker_home, "kept", &worker_plan, None, spawner));
+    let worker = std::thread::spawn(move || run_isolated(&worker_home, "kept", &worker_plan, spawner));
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while !read_events(&home, "kept").iter().any(|event| matches!(event, OEvent::CardStart { .. })) {
         assert!(std::time::Instant::now() < deadline, "카드가 시작되지 않았습니다");
@@ -1775,7 +1715,7 @@ fn a_sandboxed_codex_card_keeps_its_own_build_output() {
         recorded.lock().unwrap().push(format!("{cwd}|{target}"));
         Err(std::io::Error::other("fake failure"))
     });
-    assert_eq!(run_isolated(&home, "codex-cache", &p, None, spawner).unwrap(), CardStatus::Failed);
+    assert_eq!(run_isolated(&home, "codex-cache", &p, spawner).unwrap(), CardStatus::Failed);
     let seen = seen.lock().unwrap();
     let launched = seen.first().expect("샌드박스 Codex 카드도 시작은 합니다");
     let (cwd, target) = launched.split_once('|').expect("기록 형식");

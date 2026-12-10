@@ -25,7 +25,6 @@ export interface AgentCatalogEntry {
   version?: string;
   status: "connected" | "planned" | "unsupported";
   installUrl?: string;
-  profileSupported: boolean;
   note: string;
 }
 
@@ -45,9 +44,6 @@ export interface AgentStatus {
   /** Whether Project O can run the install itself (otherwise it opens installUrl). */
   canInstall: boolean;
   installUrl: string;
-  profileUnsupported?: string;
-  /** With the project_O profile: why its cards cannot work until a setup and a passing check (Codex's Windows sandbox, ADR-0040 개정 1). */
-  profileNotReady?: string;
   /** Names of present API authentication environment variables, never their values. */
   apiKeyEnv?: string[];
 }
@@ -68,7 +64,6 @@ export interface ReviewStarted {
   provider?: AgentId;
   /** The PR head commit being reviewed; the comment is posted only while it is still the head. */
   head?: string;
-  clean?: boolean;
 }
 
 /** A PR number or a github.com pull address: the only forms `o review` takes. */
@@ -188,15 +183,13 @@ export interface Backend {
   reply(run: string, card: string, text: string, messageId?: string): Promise<void>;
   /** Flashes the taskbar button while the window is not in front (desktop only; elsewhere nothing). */
   attention(): Promise<void>;
-  /** Agent status with the clean test profiles (`clean: true`) or the normal sign-in. */
-  agents(clean: boolean): Promise<AgentStatus[]>;
+  /** Agent status with the person's own CLI setup (ADR-0052). */
+  agents(): Promise<AgentStatus[]>;
   agentsCatalog(refresh?: boolean): Promise<AgentCatalogEntry[]>;
   /** Runs the official installer for one CLI and returns when it finishes. */
   install(id: AgentId): Promise<ActionResult>;
   /** Opens the official sign-in for one CLI (a console window and/or the browser). */
-  login(id: AgentId, clean: boolean): Promise<ActionResult>;
-  /** Sets up the project_O profile with no window and checks it with one real card-like command (Codex's Windows sandbox; one small model call; `o agents setup`, ADR-0040 개정 1). Takes minutes at most. */
-  setup(id: AgentId): Promise<ActionResult>;
+  login(id: AgentId): Promise<ActionResult>;
   openTerminal(): Promise<ActionResult>;
   /** Opens a web page in the person's browser. */
   openExternal(url: string): Promise<void>;
@@ -219,7 +212,7 @@ export interface Backend {
    * (`o review <pr> --post` there). It never approves or merges. Rejects with the
    * reason (gh failed, policy refused) when the review did not start.
    */
-  review(project: string, pr: string, clean: boolean): Promise<ReviewStarted>;
+  review(project: string, pr: string): Promise<ReviewStarted>;
   issuesSearch(repo: string, query: string): Promise<{ issues: Issue[]; possiblyTruncated: boolean }>;
   issuesList(repo: string): Promise<FindingRow[]>;
   issuesRecord(finding: Finding): Promise<{ id: number }>;
@@ -262,7 +255,7 @@ export interface Backend {
   /** One message; resolves when the lead has answered, with the events the turn added. */
   leadSend(request: LeadSendRequest): Promise<{ threadId: string | null; events: LeadEvent[] }>;
   /** Runs a proposed plan after the policy check; rejects with the policy's reasons when refused. */
-  leadDispatch(planId: string, clean: boolean, yolo: boolean, expectedPlan: unknown): Promise<LeadDispatched>;
+  leadDispatch(planId: string, yolo: boolean, expectedPlan: unknown): Promise<LeadDispatched>;
   /** The person sends the overall lead's proposed requests on to project leads (`o lead forward`, ADR-0036). */
   leadForward(proposalId: string): Promise<{ events: LeadEvent[] }>;
   /** The person's 허용/거부 for one action the lead waits on (`o lead decide`); only the person's click, never chat text. */
@@ -274,7 +267,7 @@ export interface Backend {
   leadAnswerApproval(runId: string, messageId: string, text: string): Promise<{ id: string }>;
   leadStopAll(project: string): Promise<{ stopped: number }>;
   /** The models a lead of this agent may name, from the CLI's own list (`o lead models`), cached a few minutes; rejects when the CLI could not list them. */
-  leadModels(provider: AgentId, options?: { clean?: boolean; project?: string; refresh?: boolean }): Promise<{ provider: AgentId; models: LeadModel[]; checkedAt?: string | null; stale?: boolean; error?: string | null; workerAvailable?: boolean; unavailableReason?: string | null }>;
+  leadModels(provider: AgentId, options?: { project?: string; refresh?: boolean }): Promise<{ provider: AgentId; models: LeadModel[]; checkedAt?: string | null; stale?: boolean; error?: string | null; workerAvailable?: boolean; unavailableReason?: string | null }>;
 
   // Terminal agents (ADR-0042): `o agy` consent and `o term` sessions.
   // The screen shows the terminal's raw output; it never re-renders it as chat.
@@ -356,7 +349,6 @@ export interface ScheduleRequest {
   text: string;
   start: string;
   repeat: "once" | "daily" | "weekly";
-  clean: boolean;
   autoDispatch: boolean;
 }
 export type ScheduleJob = ScheduleRequest & { id: string; enabled: boolean; last?: { at: string; ok: boolean; error?: string } };
@@ -380,8 +372,10 @@ export interface YoloReport {
   enabled: boolean;
   budgetEnabled: boolean;
   autoRun: { maxCards: number; perHour: number; dedupeMinutes: number };
+  /** Agents may run an agent CLI with its permission-bypass switches (ADR-0053). */
+  bypassAllowed: boolean;
 }
-export type YoloChange = { enabled?: boolean; maxCards?: number; perHour?: number; dedupeMinutes?: number };
+export type YoloChange = { enabled?: boolean; bypass?: boolean; maxCards?: number; perHour?: number; dedupeMinutes?: number };
 
 export interface LeadSendRequest {
   project: string;
@@ -394,7 +388,6 @@ export interface LeadSendRequest {
   text: string;
   /** Paths `leadAttach` returned. */
   attachments: string[];
-  clean: boolean;
 }
 
 export interface LeadDispatched {
@@ -402,7 +395,6 @@ export interface LeadDispatched {
   runId: string;
   events: string;
   cards: string[];
-  clean: boolean;
   /** What the plan check wants said but does not block on (`o dispatch --json`; absent in older answers). */
   notices?: string[];
 }

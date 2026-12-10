@@ -68,7 +68,7 @@ function LeadSection({ api }: { api: Backend }) {
 
 /** Where each agent's model list comes from, in the row's description. */
 const MODEL_SOURCE: Record<LeadProvider, string> = {
-  claude: "실행 프로필의 Claude Code가 알려 주는 모델 목록입니다. 조회하지 못한 별칭은 버전 미확인으로 표시하며 저장된 선택은 유지합니다.",
+  claude: "Claude Code가 알려 주는 모델 목록입니다. 조회하지 못한 별칭은 버전 미확인으로 표시하며 저장된 선택은 유지합니다.",
   codex: "codex debug models가 알려 주는 모델 목록입니다. 기본 모델은 Codex 설정을 따릅니다.",
   agy: "agy models가 알려 주는 모델 목록입니다. 기본 모델은 Antigravity 설정을 따릅니다.",
 };

@@ -17,7 +17,6 @@ pub struct Request {
     pub text: String,
     pub start: String,
     pub repeat: String,
-    pub clean: bool,
     pub auto_dispatch: bool,
 }
 
@@ -165,7 +164,7 @@ mod tests {
 
     #[test]
     fn task_has_only_fixed_arguments_and_escapes_executable_path() {
-        let job = Job { id: "abc-123".into(), enabled: true, request: Request { name: "name".into(), project: "ignored".into(), provider: "codex".into(), text: "untrusted & private prompt".into(), start: "2099-12-31T23:30".into(), repeat: "weekly".into(), clean: true, auto_dispatch: false }, last: None };
+        let job = Job { id: "abc-123".into(), enabled: true, request: Request { name: "name".into(), project: "ignored".into(), provider: "codex".into(), text: "untrusted & private prompt".into(), start: "2099-12-31T23:30".into(), repeat: "weekly".into(), auto_dispatch: false }, last: None };
         let xml = task_xml(Path::new("C:/program & tools/o.exe"), &job).unwrap();
         assert!(xml.contains("program &amp; tools/o.exe"));
         assert!(xml.contains("<Arguments>schedule run abc-123</Arguments>"));

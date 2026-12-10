@@ -5,7 +5,6 @@ import { EFFORT_WORD, LEAD_NAME as NAMES, fileSize, leadProgressSummary, leadRea
 import { failedBeforeCards, type RunView } from "../../../../src/core/snapshot.ts";
 import { PROVIDER_NAME, errorText, timeOf } from "../../lib/format.ts";
 import type { LeadState } from "../../data/useLead.ts";
-import { useSettings } from "../../data/settings.ts";
 import { useBudget } from "../../data/useBudget.ts";
 import { BUTTON_PRIMARY } from "../../ui/controls.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -220,7 +219,6 @@ function ReplyText({ text, animate }: { text: string; animate: boolean }) {
 
 /** A proposed plan, its policy result, and explicit dispatch or retry. */
 export function PlanCard({ plan, lead, run, onOpenCard }: { plan: Extract<LeadItem, { kind: "plan" }>; lead: LeadState; run?: RunView; onOpenCard: (runId: string, cardId: string) => void }) {
-  const { clean } = useSettings();
   const yolo = lead.yolo;
   const budget = useBudget();
   const over = budget?.providers.filter((entry) => entry.state === "over" && plan.cards.some((card) => card.provider === entry.provider)) ?? [];
@@ -240,7 +238,7 @@ export function PlanCard({ plan, lead, run, onOpenCard }: { plan: Extract<LeadIt
     if (yolo === undefined) return;
     setState({ busy: true });
     try {
-      await lead.dispatch(plan.planId, clean, yolo, plan.approvedPlan);
+      await lead.dispatch(plan.planId, yolo, plan.approvedPlan);
       setState({});
     } catch (e) {
       setState({ error: errorText(e) });
@@ -288,7 +286,7 @@ export function PlanCard({ plan, lead, run, onOpenCard }: { plan: Extract<LeadIt
       </div>}
       {!plan.runId && budgetBlocked && !budgetResolved && <p role="note" className="border-t px-4 py-3 text-xs text-status-warning-text">하루 예산이 초기화된 뒤 다시 시도하거나, 총괄에게 예산이 남은 다른 에이전트로 설계를 변경해 달라고 요청하세요.</p>}
       <footer className="flex flex-wrap items-center gap-3 border-t px-4 py-3">
-        {(!plan.runId || retryable) && <p role="status" className="w-full text-xs text-muted-foreground">{yolo === undefined ? "실행 모드를 확인하지 못했습니다. 자동으로 다시 확인하는 중…" : `${clean ? "project_O 프로필" : "내 설정"} · ${yolo ? "YOLO 모드: 승인 없이 실행" : "일반 모드: 필요한 권한은 확인 후 실행"}`}</p>}
+        {(!plan.runId || retryable) && <p role="status" className="w-full text-xs text-muted-foreground">{yolo === undefined ? "실행 모드를 확인하지 못했습니다. 자동으로 다시 확인하는 중…" : `${yolo ? "YOLO 모드: 승인 없이 실행" : "일반 모드: 필요한 권한은 확인 후 실행"}`}</p>}
         {!plan.runId && plan.autoRunReason && <p role="status" className="w-full text-xs text-muted-foreground">{plan.autoRunReason}</p>}
         {plan.runId ? (
           run && failedBeforeCards(run) ? (
@@ -310,7 +308,7 @@ export function PlanCard({ plan, lead, run, onOpenCard }: { plan: Extract<LeadIt
               {state.busy ? "분배하는 중…" : plan.ok ? "작업 분배" : "다시 확인하고 분배"}
             </button>
             <p id={`${titleId}-how`} className="min-w-0 flex-1 text-xs text-muted-foreground">
-              {stale ? "이후 대화가 있습니다. 총괄에게 최신 설계를 다시 요청하세요." : `실행 직전에 정책${budget?.enabled === false ? "" : "(하루 예산 포함)"}을 다시 검사한 뒤 ${clean ? "project_O 프로필" : "내 설정"}로 작업을 시작합니다.`}
+              {stale ? "이후 대화가 있습니다. 총괄에게 최신 설계를 다시 요청하세요." : `실행 직전에 정책${budget?.enabled === false ? "" : "(하루 예산 포함)"}을 다시 검사한 뒤 작업을 시작합니다.`}
             </p>
           </>
         ) : (

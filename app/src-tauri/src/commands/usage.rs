@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use o_core::run::mode::Profile;
 use o_core::run::store;
 use o_core::usage::{budget, probe, UsageReading};
 use serde_json::{json, Value};
@@ -33,35 +32,28 @@ pub fn usage_json(home: &Path) -> Result<String, String> {
     Ok(saved.unwrap_or_else(|| json!(UsageReading::empty())).to_string())
 }
 
-/// One usage probe at a time, and whose login the one in flight asks.
+/// One usage probe at a time.
 static REFRESH: Mutex<()> = Mutex::new(());
-static PROBING: Mutex<Option<Option<Profile>>> = Mutex::new(None);
 
-fn refresh_usage(home: &Path, profile: Option<Profile>) -> Result<String, String> {
-    shared_refresh(profile, || {
-        let reading = probe::read_usage(home, profile);
+fn refresh_usage(home: &Path) -> Result<String, String> {
+    shared_refresh(|| {
+        let reading = probe::read_usage();
         probe::save_usage(home, &reading).map_err(|e| e.to_string())?;
         Ok(json!(reading).to_string())
     }, || usage_json(home))
 }
 
-/// A refresh asked for while the same profile is being probed gets that probe's saved reading.
-/// One for another profile waits and is then probed itself: the other login's numbers are not
-/// its answer.
-fn shared_refresh(profile: Option<Profile>, probe: impl FnOnce() -> Result<String, String>, saved: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+/// A refresh asked for while a probe is in flight waits for it and gets its saved reading:
+/// every probe asks the same (the person's own) logins since ADR-0052.
+fn shared_refresh(probe: impl FnOnce() -> Result<String, String>, saved: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
     let _probing = match REFRESH.try_lock() {
         Ok(probing) => probing,
         Err(_) => {
-            let same = *PROBING.lock().unwrap_or_else(|e| e.into_inner()) == Some(profile);
-            let waited = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
-            if same { return saved(); }
-            waited
+            let _waited = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+            return saved();
         }
     };
-    *PROBING.lock().unwrap_or_else(|e| e.into_inner()) = Some(profile);
-    let result = probe();
-    *PROBING.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    result
+    probe()
 }
 
 /// The text `o budget --json --cached` prints: today's usage budget per provider (ADR-0004).
@@ -88,14 +80,9 @@ pub async fn usage() -> Result<String, String> {
 }
 
 /// Asks Codex and Antigravity for their windows again and saves the reading (`o usage`).
-/// `profile`: whose login to ask — the app's "project_O 프로필 사용" switch (`o usage --profile`).
 #[tauri::command]
-pub async fn usage_refresh(profile: Option<String>) -> Result<String, String> {
-    let profile = match profile.as_deref() {
-        None => None,
-        Some(name) => Some(Profile::parse(name).ok_or("profile은 project-o 또는 own이어야 합니다")?),
-    };
-    blocking(move || refresh_usage(&store::default_home(), profile)).await?
+pub async fn usage_refresh() -> Result<String, String> {
+    blocking(|| refresh_usage(&store::default_home())).await?
 }
 
 /// Today's usage budget from the saved snapshots, without asking any CLI (`o budget --json --cached`).
@@ -167,11 +154,12 @@ pub async fn yolo_get() -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn yolo_set(enabled: Option<bool>, max_cards: Option<Value>, per_hour: Option<Value>, dedupe_minutes: Option<Value>) -> Result<Value, String> {
+pub async fn yolo_set(enabled: Option<bool>, bypass: Option<bool>, max_cards: Option<Value>, per_hour: Option<Value>, dedupe_minutes: Option<Value>) -> Result<Value, String> {
     blocking(move || {
         let home = store::default_home();
         o_core::run::yolo::write_limits(&home, max_cards.as_ref(), per_hour.as_ref(), dedupe_minutes.as_ref())?;
         if let Some(enabled) = enabled { o_core::run::yolo::write_enabled(&home, enabled)?; }
+        if let Some(open) = bypass { o_core::run::yolo::write_bypass(&home, open)?; }
         Ok(json!(o_core::run::yolo::report(&home)))
     }).await?
 }
@@ -188,24 +176,22 @@ mod tests {
         assert_eq!(body, json!(UsageReading::empty()));
     }
 
-    /// While profile A is probed, a refresh for A shares it and one for B is probed itself (#112).
+    /// A refresh asked for while another is probing shares that probe's saved reading.
     #[test]
-    fn a_refresh_for_another_profile_is_probed_itself() {
+    fn a_refresh_during_a_probe_gets_its_reading() {
         use std::sync::mpsc::channel;
         let (started, on_start) = channel();
         let (release, on_release) = channel::<()>();
         std::thread::scope(|scope| {
-            let first = scope.spawn(move || shared_refresh(Some(Profile::ProjectO), || { started.send(()).unwrap(); on_release.recv().unwrap(); Ok("A".into()) }, || panic!("the first probes")));
+            let first = scope.spawn(move || shared_refresh(|| { started.send(()).unwrap(); on_release.recv().unwrap(); Ok("A".into()) }, || panic!("the first probes")));
             on_start.recv().unwrap();
-            let same = scope.spawn(|| shared_refresh(Some(Profile::ProjectO), || Ok("A again".into()), || Ok("saved A".into())));
-            let other = scope.spawn(|| shared_refresh(Some(Profile::Own), || Ok("B".into()), || Ok("saved A".into())));
+            let same = scope.spawn(|| shared_refresh(|| Ok("A again".into()), || Ok("saved A".into())));
             std::thread::sleep(std::time::Duration::from_millis(200));
             release.send(()).unwrap();
             assert_eq!(first.join().unwrap().unwrap(), "A");
             assert_eq!(same.join().unwrap().unwrap(), "saved A");
-            assert_eq!(other.join().unwrap().unwrap(), "B");
         });
-        assert_eq!(shared_refresh(None, || Ok("later".into()), || panic!("nothing in flight")).unwrap(), "later");
+        assert_eq!(shared_refresh(|| Ok("later".into()), || panic!("nothing in flight")).unwrap(), "later");
     }
 
     #[test]

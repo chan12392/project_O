@@ -113,7 +113,7 @@ cd app && npm install && npm run tauri dev
 
 ## 文档
 
-- [完整参考](docs/REFERENCE.md) —— 所有命令、每日预算、干净的智能体配置（英文；[한국어](docs/REFERENCE.ko.md)）
+- [完整参考](docs/REFERENCE.md) —— 所有命令、每日预算、智能体设置（英文；[한국어](docs/REFERENCE.ko.md)）
 - [架构](docs/ARCHITECTURE.md) · [目标](docs/GOALS.md) · [决策记录](docs/decisions/)
 - [贡献](CONTRIBUTING.md) · [安全](SECURITY.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
 

@@ -33,11 +33,10 @@ export const devBackend: Backend = {
   scheduleCreate: (request) => fetch("/api/lead/schedule", { method: "POST", body: JSON.stringify(request) }).then((r) => json<Awaited<ReturnType<Backend["scheduleCreate"]>>>(r)),
   scheduleDelete: (id) => fetch(`/api/lead/schedule/delete?id=${encodeURIComponent(id)}`, { method: "POST" }).then((r) => json<unknown>(r)).then(() => {}),
   scheduleSetEnabled: (id, enabled) => fetch(`/api/lead/schedule/${enabled ? "enable" : "disable"}?id=${encodeURIComponent(id)}`, { method: "POST" }).then((r) => json<Awaited<ReturnType<Backend["scheduleSetEnabled"]>>>(r)),
-  agents: (clean) => fetch(`/api/agents?clean=${clean ? 1 : 0}`).then((r) => json<AgentStatus[]>(r)),
+  agents: () => fetch("/api/agents").then((r) => json<AgentStatus[]>(r)),
   agentsCatalog: (refresh = false) => fetch(`/api/agents/catalog${refresh ? "?refresh=1" : ""}`).then((r) => json<Awaited<ReturnType<Backend["agentsCatalog"]>>>(r)),
   install: (id) => fetch(`/api/agents/${id}/install`, { method: "POST" }).then((r) => json<ActionResult>(r)),
-  login: (id, clean) => fetch(`/api/agents/${id}/login?clean=${clean ? 1 : 0}`, { method: "POST" }).then((r) => json<ActionResult>(r)),
-  setup: (id) => fetch(`/api/agents/${id}/setup`, { method: "POST" }).then((r) => json<ActionResult>(r)),
+  login: (id) => fetch(`/api/agents/${id}/login`, { method: "POST" }).then((r) => json<ActionResult>(r)),
   openTerminal: () => fetch("/api/agents/terminal", { method: "POST" }).then((r) => json<ActionResult>(r)),
   openExternal: async (url) => void window.open(url, "_blank", "noopener"),
   about: () => fetch("/api/about").then((r) => json<About>(r)),
@@ -46,8 +45,8 @@ export const devBackend: Backend = {
   installUpdate: async () => { throw new Error(DESKTOP_UPDATES_ONLY); },
   cancelUpdate: async () => {},
   updateStatus: async () => NO_UPDATE_STATUS,
-  review: async (project, pr, clean) => {
-    const res = await fetch(`/api/review?${new URLSearchParams({ project, pr, clean: clean ? "1" : "0" })}`, { method: "POST" });
+  review: async (project, pr) => {
+    const res = await fetch(`/api/review?${new URLSearchParams({ project, pr })}`, { method: "POST" });
     const body = (await res.json().catch(() => undefined)) as (ReviewStarted & { error?: string }) | undefined;
     if (!res.ok || !body) throw new Error(body?.error ?? `HTTP ${res.status}`);
     return body;
@@ -86,8 +85,8 @@ export const devBackend: Backend = {
     fetch(`/api/lead/send?${new URLSearchParams({ project: request.project })}`, { method: "POST", body: JSON.stringify(request) }).then((r) =>
       json<{ threadId: string | null; events: LeadEvent[] }>(r),
     ),
-  leadDispatch: (planId, clean, yolo, expectedPlan) =>
-    fetch(`/api/lead/dispatch?${new URLSearchParams({ plan: planId, clean: clean ? "1" : "0", mode: yolo ? "yolo" : "normal" })}`, { method: "POST", body: JSON.stringify(expectedPlan) }).then((r) => json<LeadDispatched>(r)),
+  leadDispatch: (planId, yolo, expectedPlan) =>
+    fetch(`/api/lead/dispatch?${new URLSearchParams({ plan: planId, mode: yolo ? "yolo" : "normal" })}`, { method: "POST", body: JSON.stringify(expectedPlan) }).then((r) => json<LeadDispatched>(r)),
   leadForward: (proposalId) =>
     fetch(`/api/lead/forward?${new URLSearchParams({ proposal: proposalId })}`, { method: "POST" }).then((r) => json<{ events: LeadEvent[] }>(r)),
   leadDecide: (id, allow) => fetch(`/api/lead/decide?${new URLSearchParams({ id, decision: allow ? "allow" : "deny" })}`, { method: "POST" }).then((r) => json<{ id: string; decision: "allow" | "deny" }>(r)),
@@ -99,7 +98,7 @@ export const devBackend: Backend = {
   leadWake: (runId) => fetch(`/api/lead/wake?run=${encodeURIComponent(runId)}`, { method: "POST" }).then((r) => json<{ processed: boolean }>(r)),
   leadRetry: (runId, messageId) => fetch(`/api/lead/retry?${new URLSearchParams({ run: runId, message: messageId })}`, { method: "POST" }).then((r) => json<{ state: "queued" | "acknowledged" }>(r)),
   leadAnswerApproval: (runId, messageId, text) => fetch(`/api/lead/answer-approval?${new URLSearchParams({ run: runId, message: messageId })}`, { method: "POST", body: text }).then((r) => json<{ id: string }>(r)),
-  leadModels: (provider, options) => fetch(`/api/lead/models?${new URLSearchParams({ provider, clean: String(options?.clean ?? true), ...(options?.project ? { project: options.project } : {}), ...(options?.refresh ? { refresh: "true" } : {}) })}`).then((r) => json<Awaited<ReturnType<Backend["leadModels"]>>>(r)),
+  leadModels: (provider, options) => fetch(`/api/lead/models?${new URLSearchParams({ provider, ...(options?.project ? { project: options.project } : {}), ...(options?.refresh ? { refresh: "true" } : {}) })}`).then((r) => json<Awaited<ReturnType<Backend["leadModels"]>>>(r)),
   agyGet: () => fetch("/api/agy").then((r) => json<AgyReport>(r)),
   // Human-only operations are not offered by the dev server (ADR-0042 구현 메모):
   // a local process can forge Origin, so it cannot tell a person from an agent.
@@ -114,12 +113,11 @@ export const devBackend: Backend = {
   graphView: (project) => fetch(`/api/graph/view${project ? `?project=${encodeURIComponent(project)}` : ""}`).then((r) => json<GraphView>(r)),
   graphOverallPart: (project) => fetch(`/api/graph/part?project=${encodeURIComponent(project)}`).then((r) => json<GraphView>(r)),
   graphBuild: (project) => fetch(`/api/graph/build?${new URLSearchParams({ project })}`, { method: "POST" }).then((r) => json<{ ok: boolean; output: string }>(r)),
-  graphDeep: async (project, provider, model) =>
+  graphDeep: (project, provider, model) =>
     fetch(`/api/graph/deep?${new URLSearchParams({ project })}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      // Read lazily: data/settings.ts touches window at import, and tests load this module under Node.
-      body: JSON.stringify({ provider: provider ?? null, model: model ?? null, clean: (await import("../../data/settings.ts")).settingsNow().clean }),
+      body: JSON.stringify({ provider: provider ?? null, model: model ?? null }),
     }).then((r) => json<GraphDeepResult>(r)),
   graphSettings: (change) =>
     change === undefined

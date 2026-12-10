@@ -129,11 +129,10 @@ pub fn check(home: &Path, provider: ProviderId, launch: &Launch) -> Result<(), S
     }
 }
 
-/// `check` for a plain command (Graph Deep). `cleared`: the command was built with `env_clear`
-/// (the project_O profile), so it inherits nothing but what it sets.
-pub fn check_command(home: &Path, provider: ProviderId, command: &std::process::Command, cleared: bool) -> Result<(), String> {
-    let base = if cleared { Vec::new() } else { parent_names() };
-    let names = apply(base, command.get_envs().map(|(name, value)| (name, value.is_some())));
+/// `check` for a plain command (Graph Deep, fallback probes): it inherits this process's
+/// environment plus what it sets.
+pub fn check_command(home: &Path, provider: ProviderId, command: &std::process::Command) -> Result<(), String> {
+    let names = apply(parent_names(), command.get_envs().map(|(name, value)| (name, value.is_some())));
     match refusal(read_mode(home), provider, &names) {
         Some(why) => Err(why),
         None => Ok(()),
@@ -206,8 +205,8 @@ mod tests {
         assert!(check(&home, ProviderId::Codex, &launch).unwrap_err().contains("OPENAI_API_KEY"));
         let mut command = std::process::Command::new("cli");
         command.env_clear().env("OPENAI_API_KEY", "fake-value");
-        assert!(check_command(&home, ProviderId::Codex, &command, true).is_err());
+        assert!(check_command(&home, ProviderId::Codex, &command).is_err());
         command.env_remove("OPENAI_API_KEY");
-        assert_eq!(check_command(&home, ProviderId::Codex, &command, true), Ok(()));
+        assert_eq!(check_command(&home, ProviderId::Codex, &command), Ok(()));
     }
 }

@@ -305,7 +305,7 @@ mod tests {
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&project).unwrap();
         let project = project.to_string_lossy();
-        let request = SendRequest { project: &project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], clean: None, fresh: false, yolo: false };
+        let request = SendRequest { project: &project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, yolo: false };
         let spawn = |_: &crate::providers::LaunchSpec, _: &str| {
             let mut command = crate::sys::launch::Launch::new(std::env::current_exe()?);
             command.args(["--exact", "lead::turn_process::tests::child_fixture", "--nocapture"]).env("O_TEST_TURN_PROCESS", "parent");
@@ -352,7 +352,7 @@ mod tests {
             Ok(launch)
         };
         let project = project.to_string_lossy();
-        let request = SendRequest { project: &project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], clean: None, fresh: false, yolo: false };
+        let request = SendRequest { project: &project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, yolo: false };
         super::super::FAIL_CHILD_MARKER.set(true);
         let result = lead::send(&home, &request, &spawn);
         super::super::FAIL_CHILD_MARKER.set(false);

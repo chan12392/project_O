@@ -98,8 +98,8 @@ Windows 설치 파일(NSIS, `o.exe` 포함): [docs/INSTALL.md](INSTALL.md) — `
 
 - 설치는 공식 npm 패키지(`npm install -g @anthropic-ai/claude-code`, `npm install -g @openai/codex`)가 있고 npm이 PATH에 있을 때만 앱에서 실행한다. npm이 없으면 각 회사의 공식 설치 안내를 보여 준다.
 - 로그인은 새 콘솔 창에서 공식 명령(`claude auth login`, `codex login`)을 띄운다. Antigravity는 공급자 정책에 따라 Project O에서 실행하지 않는다.
-- project_O 프로필의 Codex는 Windows 샌드박스 점검을 통과해야 카드를 맡는다. 그 전에는 Codex 카드를 시작하지 않고, 화면의 "Codex 샌드박스 점검"(`o agents setup codex`)이 창 없이 Codex의 공식 샌드박스 설정을 마친 뒤 카드처럼 명령 하나를 실제로 실행해 본다(모델 호출 1번). 통과 기록은 Codex 버전이나 프로필 설정이 바뀌면 다시 점검해야 한다(ADR-0040 개정 1).
-- 같은 동작을 CLI로: `o agents status [--clean] --json`, `o agents install <id>`, `o agents open-login <id> [--clean]`, `o agents setup codex`, `o about --json`.
+- 카드·총괄은 각 CLI를 이 PC의 평소 설정과 로그인 그대로 실행한다. 따로 두던 project_O 프로필은 없앴다([ADR-0052](decisions/0052-remove-project-o-profile.md)).
+- 같은 동작을 CLI로: `o agents status --json`, `o agents install <id>`, `o agents open-login <id>`, `o about --json`.
 
 `?source=demo`로 기록 재생, `?source=live`로 실시간을 고른다. 개발 서버의 `/api`는 `o runs --json`·`o usage`를 불러 쓰며 이 PC 주소·같은 출처 요청만 받는다.
 
@@ -125,19 +125,20 @@ Orca(MIT)의 디자인 시스템을 따른다: 토큰은 `app/src/styles/orca-th
 | 명령 | 하는 일 |
 |---|---|
 | `o check plan.json` | 정책 검사만 |
-| `o dispatch [--profile project-o\|own] [--no-context] plan.json` | 검사 후 백그라운드 실행, runId 출력. 기본은 project_O 프로필(깨끗한 에이전트), `own`은 이 PC의 평소 CLI 설정 ([ADR-0013](decisions/0013-profile-and-budget-switches.md)) |
+| `o dispatch [--no-context] plan.json` | 검사 후 백그라운드 실행, runId 출력. 각 CLI는 이 PC의 평소 설정으로 돈다 ([ADR-0052](decisions/0052-remove-project-o-profile.md)) |
 | `o status [runId]` | 카드별 상태 |
 | `o events <runId> [--follow]` | 정규화 이벤트(JSONL) |
 | `o stop <runId>` | 중지 |
 | `o msg send / read / post` | 팀 대화: 카드끼리, 카드와 총괄(`lead`)이 메시지를 주고받음 |
-| `o review <PR 번호\|주소> [--provider P] [--model M] [--effort E] [--profile project-o\|own] [--post] [--dry-run]` | 지금 폴더 저장소의 PR을 `gh`로 읽어 카드 하나로 검토(파일 변경 없음). `--post`는 검토문을 PR 댓글로 게시 — 승인·병합은 하지 않음 ([ADR-0006](decisions/0006-pr-cross-review.md)) |
+| `o review <PR 번호\|주소> [--provider P] [--model M] [--effort E] [--post] [--dry-run]` | 지금 폴더 저장소의 PR을 `gh`로 읽어 카드 하나로 검토(파일 변경 없음). `--post`는 검토문을 PR 댓글로 게시 — 승인·병합은 하지 않음 ([ADR-0006](decisions/0006-pr-cross-review.md)) |
 | `o usage [--json] [--cached]` | 지원되는 CLI의 구독 한도를 조회 (Antigravity 조회 보류) |
 | `o budget [--json] [--cached] [--percent 12\|13\|14] [--on\|--off]` | 에이전트별 오늘 사용 예산(주간 한도의 12~14%)·속도·effort 조절, 예산 켜기·끄기 (아래) |
 | `o runs --json` | 모든 실행 기록(화면용) |
 | `o hook` / `o scan --all\|--staged\|--pre-push` | 에이전트 훅 / 정책 검사 |
 | `o sync-mirror <폴더>` | 거울(팀은 `test_2`, 다른 보호 브랜치도 가능) fast-forward (예약 작업용) |
-| `o agents path\|login\|shell\|doctor` | 깨끗한 에이전트 프로필 (아래) |
-| `o agents status\|install\|open-login\|setup` / `o about` | 에이전트 CLI 설치·로그인 상태, 공식 설치·로그인 창, 프로필 설정·점검(Codex 샌드박스) / 버전과 폴더 위치 (데스크톱 앱과 같은 동작) |
+| `o agents status\|install\|open-login` / `o about` | 에이전트 CLI 설치·로그인 상태, 공식 설치·로그인 창 / 버전과 폴더 위치 (데스크톱 앱과 같은 동작) |
+| `o yolo [--on\|--off] [--bypass on\|off]` | YOLO 모드와 자동 실행 한도, 권한 우회 옵션 허용(사람만, [ADR-0053](decisions/0053-guard-relaxed-to-baekho-harness.md)) |
+| `o sweep [--apply] [--repo <폴더>] [--json]` / `o sweep --archive <브랜치>` | 병합되고 쉰 워크트리·로컬 브랜치 미리 보기와 정리(`--apply`·`--archive`는 사람만, [ADR-0054](decisions/0054-sweep-merged-worktrees-and-branches.md)) |
 
 ### 하루 사용 예산 ([ADR-0004](decisions/0004-daily-usage-budget.md), [ADR-0013](decisions/0013-profile-and-budget-switches.md))
 
@@ -149,18 +150,8 @@ Orca(MIT)의 디자인 시스템을 따른다: 토큰은 `app/src/styles/orca-th
 - 끌 수 있다(설정 → 에이전트 → 하루 사용 예산, `o budget --off`; `settings.json`의 `dailyBudgetEnabled`). 끄면 예산으로 막거나 effort를 낮추지 않고, 숫자와 "오늘" 고리는 "예산 꺼짐"으로 남는다. 구독 한도·쿨다운·`LIMITS`는 그대로다.
 - `o _run`은 저장된 지원 공급자의 기록이 10분보다 오래됐으면 먼저 다시 조회한다. `o dispatch`는 조회하지 않고 저장된 기록으로 검사한다.
 
-### 깨끗한 에이전트 (테스트용)
+### 에이전트 설정
 
-개인 하네스(사용자 훅·전역 AGENTS.md/CLAUDE.md·스킬·플러그인·MCP·메모리·사용자 설정)가 하나도 없는 공식 CLI를 평소 설정을 건드리지 않고 쓴다.
-
-| 명령 | 하는 일 |
-|---|---|
-| `o agents path` | 프로필 위치: `%LOCALAPPDATA%/project_O-agents/<claude\|codex\|agy>/home` |
-| `o agents login <claude\|codex\|opencode>` | 그 프로필로 공식 로그인. CLI마다 한 번 |
-| `o agents shell <claude\|codex\|opencode> [인자…]` | 지금 폴더에서 깨끗한 CLI를 대화형으로 실행 |
-| `o agents doctor [--json]` | 로그인 상태와 프로필 오염(훅·스킬·MCP·전역 지시) 검사. 깨끗하면 종료 코드 0 |
-| `o dispatch plan.json` (`--profile project-o`, `--clean`과 같음) | 이 실행의 카드를 깨끗한 프로필로 실행 (계획 형식은 그대로). 앱의 "project_O 프로필 사용"과 같다 |
-
-깨끗한 실행은 환경변수를 시스템 기본값(PATH, SystemRoot, TEMP, APPDATA, LOCALAPPDATA, ProgramFiles 등)만 남기고 비운 뒤 홈(USERPROFILE/HOME)을 프로필로 바꾸고, Claude는 `CLAUDE_CONFIG_DIR`, Codex는 `CODEX_HOME`을 프로필 안으로 둔다. Claude는 시작 폴더 위의 지시 파일도 읽으므로 프로필 설정(`claudeMdExcludes`)이 홈 폴더의 AGENTS.md·CLAUDE.md를 뺀다. 그 밖의 상위 폴더 지시 파일은 `doctor`가 알려 준다 — 테스트 프로젝트는 홈 폴더 밖에 둔다. Orca 터미널은 자체 훅을 더하므로 `o agents shell`이나 일반 터미널을 쓴다.
+카드·총괄·검토·그래프 Deep·사용량 조회는 각 CLI를 사람의 평소 설정과 로그인으로 실행한다. 예전의 깨끗한 에이전트 프로필(`--profile`·`--clean`, `o agents path|login|shell|doctor|setup`)은 없앴고, 옛 옵션은 제거 오류를 낸다([ADR-0052](decisions/0052-remove-project-o-profile.md)).
 
 계획 형식과 총괄 에이전트 사용법은 [skills/o/SKILL.md](../skills/o/SKILL.md). Claude Code에서 쓰려면 이 폴더를 `~/.claude/skills/o`로 복사하거나 링크한다.

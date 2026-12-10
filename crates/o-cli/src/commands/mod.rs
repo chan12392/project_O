@@ -35,6 +35,7 @@ mod schedule;
 mod sessions;
 mod status;
 mod stop;
+mod sweep;
 mod term;
 mod tokens;
 mod usage;
@@ -77,6 +78,7 @@ pub const COMMANDS: &[Command] = &[
     term::TERM,
     schedule::SCHEDULE,
     projects::PROJECTS,
+    sweep::SWEEP,
     graph::GRAPH,
     dream::DREAM,
     guard::HOOK,

@@ -2,13 +2,15 @@
 
 > 2026-11-11 갱신: Antigravity의 창 없는 실행·예약 실행·자동 조회는 공급자 정책에 따라 보류 상태를 유지한다([ADR-0020](decisions/0020-antigravity-policy.md)). 다만 [ADR-0042 §3](decisions/0042-terminal-agents.md)에 따라 총괄은 사람이 직접 쓰는 터미널로, 작업 에이전트는 기본 꺼짐 상태에서 사람이 약관 확인 후 `o agy --workers on --ack`로 켠 경우에만 터미널 카드로 실행한다.
 
+> 2026-12-10 ADR-0052: project_O 프로필(`--profile`·`--clean`, `o agents doctor|login|setup`)을 없앴다. 모든 실행은 각 CLI의 평소 설정을 쓰며, 아래의 깨끗한 프로필·Codex 샌드박스 점검 서술은 그 이전 기록이다([ADR-0052](decisions/0052-remove-project-o-profile.md)).
+
 기준: 2026-11-26, `origin/test_2` HEAD `291222b` (`Merge pull request #131 from chan12392/younchan-bundled-grafly`).
 현재 상태는 이 기준의 코드와 문서를 직접 읽어 확인한 구현 현황이며, 실제 유료 계정·설치 앱의 전 구간 실사용 검증 완료를 뜻하지 않는다. 작성 중 `test_2`에 더해진 PR #135(`882a74d`)는 테스트 코드와 테스트 임시 폴더 정리라 아래 내용에 영향이 없다.
 
 ## 중심 목표: 토큰 사용 최적화
 
 매번 다른 에이전트에게 일을 나누면 `AGENTS`·`USER`·`MEMORY`·개인 스킬·훅·MCP 등의 기본 컨텍스트가 다시 주입된다.
-깨끗한 에이전트 프로필(`--profile project-o`)과 프로젝트 세션 공유(`o context`, Dreaming Wiki·조정, 선택 스킬)를 결합해 각 작업에 필요한 컨텍스트만 읽히는 것이 중심 목표다.
+깨끗한 에이전트 프로필(`--profile project-o`, ADR-0052로 제거됨)과 프로젝트 세션 공유(`o context`, Dreaming Wiki·조정, 선택 스킬)를 결합해 각 작업에 필요한 컨텍스트만 읽히는 것이 중심 목표다.
 여섯 기능은 이 목표를 지원한다. 시각화는 낭비·정체를 찾고, NextUP은 재탐색을 줄이며, 검토·예산·공유·분담은 같은 품질의 결과를 더 적은 토큰으로 얻도록 돕는다.
 
 현재는 격리 프로필, FTS5 세션 공유 검색·주입, 선택 스킬·하네스·Wiki·반복 실패 조정, 하위 에이전트를 포함한 토큰 정산·비교 보고(`o tokens`)까지 구현돼 있다.
@@ -127,7 +129,7 @@
   - 실행 시작 시 `context::prepare`가 `card.task`로 같은 프로젝트 상위 6건을 검색해 비신뢰 참고 자료 구획(`<<<O_CONTEXT_BEGIN>>>`~`<<<O_CONTEXT_END>>>`, 전체 1,500자·항목당 600자 상한)으로 주입하고 `run.context`를 남긴다(`--no-context`로 끌 수 있음).
   - Claude·Codex·OpenCode 카드는 실행 중 `o context "<질문>"`(읽기 전용, 자기 실행 프로젝트로 강제 고정), `--result`(선행 카드 결과 검증 분할 읽기), `--lead-result`(긴 총괄 답변 원문 읽기)을 쓸 수 있다.
   - 옛 한계 **C2는 해소됨**: `context_seen`이 `events`·`bytes`·`prefix_hash`를 함께 보관하고 `still_starts_with`로 재작성을 감지해 처음부터 다시 색인한다(`crates/o-core/src/context/mod.rs`).
-- **깨끗한 에이전트 프로필과 Codex 샌드박스 준비 검증**([ADR-0013](decisions/0013-profile-and-budget-switches.md), [ADR-0040](decisions/0040-codex-profile-sandbox-readiness.md), [ADR-0046](decisions/0046-security-remediation.md)): `crates/o-core/src/agents/clean.rs`, `crates/o-core/src/providers/codex_sandbox.rs`, `o agents doctor|status|setup codex`. 기본 실행이 `--profile project-o`이며, Windows Codex는 `sandbox-check.json`(버전·config 해시 일치) 통과 전까지 `profile-not-ready`로 차단하고 별도 `<에이전트 루트>/codex/tmp`를 사용한다.
+- **(ADR-0052로 제거됨) 깨끗한 에이전트 프로필과 Codex 샌드박스 준비 검증**([ADR-0013](decisions/0013-profile-and-budget-switches.md), [ADR-0040](decisions/0040-codex-profile-sandbox-readiness.md), [ADR-0046](decisions/0046-security-remediation.md)): `crates/o-core/src/agents/clean.rs`, `crates/o-core/src/providers/codex_sandbox.rs`, `o agents doctor|status|setup codex`. 기본 실행이 `--profile project-o`이며, Windows Codex는 `sandbox-check.json`(버전·config 해시 일치) 통과 전까지 `profile-not-ready`로 차단하고 별도 `<에이전트 루트>/codex/tmp`를 사용한다.
 - **선택적 스킬·하네스·Dreaming Wiki·반복 실패 조정**([ADR-0041](decisions/0041-dreaming.md)):
   - `crates/o-core/src/skills.rs`: `.oskills/index.json`과 `<home>/harness/`에서 태스크 키워드·`$이름`으로 최대 5건을 선택해 주입(`card.guides`).
   - `crates/o-core/src/dream.rs`, `o dream`, `o context --wiki [태그]`·`--wiki-read <문서>`: 외부 자료·작업 성공/실패·도구 오류·배운 것(`o msg send --to wiki`)을 태그 색인(`dream_index`)해 카드가 필요한 문서만 한 번에 하나씩 열람한다.
@@ -136,10 +138,10 @@
 
 남은 것:
 
-1. **깨끗한 프로필 + 세션 공유의 통제 A/B 본 측정 미완료**: 2026-11-09 실측([token-benchmark.md](token-benchmark.md))은 새 복제본(주입 0건)이라 깨끗한 프로필 단독만 측정됐고 Codex B도 당시 샌드박스 미설정으로 작업을 못 했다. 실제 컨텍스트 주입이 켜진 본 A/B 측정과 성공 기준 확정이 남아 있다([token-ab-plan.md](token-ab-plan.md)).
+1. **깨끗한 프로필 + 세션 공유의 통제 A/B 본 측정 미완료**(ADR-0052 이후 프로필 축은 새로 잴 수 없고 세션 공유 `--no-context` 축만 남음): 2026-11-09 실측([token-benchmark.md](token-benchmark.md))은 새 복제본(주입 0건)이라 깨끗한 프로필 단독만 측정됐고 Codex B도 당시 샌드박스 미설정으로 작업을 못 했다. 실제 컨텍스트 주입이 켜진 본 A/B 측정과 성공 기준 확정이 남아 있다([token-ab-plan.md](token-ab-plan.md)).
 2. **앱·`o runs`의 FTS 비동기화(옛 C3 유지)**: `crates/o-core/src/run/store.rs`의 `read_runs`는 `index::ingest`만 호출하고 `context::sync`를 호출하지 않는다. 방금 끝난 카드 결과는 다음 실행의 `context::prepare`나 카드 밖 `o context` 호출 때 검색에 반영된다.
 3. **키워드 검색 한계**: FTS5 조사 제거 접두 검색 기반이며 의미 검색·자동 요약·오래된 결정의 만료/충돌 정리는 없다.
-4. **프로바이더 격리·검색 제약**: Antigravity·Devin 카드는 `searches_context() == false`라 실행 중 `o context`를 호출하지 못한다. Devin은 프로필 격리를 지원하지 않으며([ADR-0042 §5](decisions/0042-terminal-agents.md)), Claude 깨끗한 프로필도 작업 폴더 상위 지시 파일이나 계정 동기화 기본 스킬의 영향을 받을 수 있다(`o agents doctor`로 점검).
+4. **프로바이더 격리·검색 제약**: Antigravity·Devin 카드는 `searches_context() == false`라 실행 중 `o context`를 호출하지 못한다. ADR-0052 이후에는 모든 프로바이더가 평소 설정으로 실행되므로 사용자 하네스(훅·스킬·MCP·전역 지시)가 카드에 그대로 적용된다.
 
 ## 6. 하네스
 

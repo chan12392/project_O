@@ -14,7 +14,7 @@ fn fixture() -> (PathBuf, String) {
     (root.join("home"), project.to_string_lossy().into_owned())
 }
 fn request(project: &str) -> SendRequest<'_> {
-    SendRequest { project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, clean: None, yolo: false }
+    SendRequest { project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, yolo: false }
 }
 
 #[test]

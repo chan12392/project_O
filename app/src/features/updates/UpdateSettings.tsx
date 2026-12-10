@@ -31,7 +31,7 @@ export function UpdateSettings({ api }: { api: Backend }) {
       {note && <span role={error ? "alert" : "status"} className={`mt-2 block whitespace-pre-wrap break-words ${error ? "text-destructive" : ""}`}>{note}</span>}
     </>} control={<button type="button" onClick={() => void check()} disabled={busy} className={BUTTON_SECONDARY}>{busy ? "확인하는 중…" : "업데이트 확인"}</button>} />
     <UninstallCommand label="앱만 제거" command={UNINSTALL_KEEP} description="PowerShell에서 실행합니다. 실행 중인 앱을 닫고 제거하며, 기록·로그인·설정은 남깁니다." />
-    <UninstallCommand label="앱과 데이터 모두 제거" command={UNINSTALL_PURGE} description="실행 기록·첨부·깨끗한 에이전트의 로그인·창 설정·거울 동기화 예약 작업도 삭제합니다. 평소 CLI 설정과 프로젝트는 보존합니다." />
+    <UninstallCommand label="앱과 데이터 모두 제거" command={UNINSTALL_PURGE} description="실행 기록·첨부·예전 project_O 프로필 폴더(project_O-agents)·창 설정·거울 동기화 예약 작업도 삭제합니다. 평소 CLI 설정과 프로젝트는 보존합니다." />
   </div>;
 }
 

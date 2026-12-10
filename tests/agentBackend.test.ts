@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { demoBackend } from "../app/src/platform/backend/demo.ts";
 import { devBackend } from "../app/src/platform/backend/dev.ts";
 
-test("development agent status preserves detected variable names for each profile", async () => {
+test("development agent status preserves detected variable names", async () => {
   const original = globalThis.fetch;
   const calls: string[] = [];
   globalThis.fetch = async (input) => {
@@ -11,16 +11,14 @@ test("development agent status preserves detected variable names for each profil
     return new Response(JSON.stringify([{ id: "claude", apiKeyEnv: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] }]));
   };
   try {
-    for (const clean of [true, false]) {
-      const [agent] = await devBackend.agents(clean);
-      assert.deepEqual(agent.apiKeyEnv, ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
-    }
-    assert.deepEqual(calls, ["/api/agents?clean=1", "/api/agents?clean=0"]);
+    const [agent] = await devBackend.agents();
+    assert.deepEqual(agent.apiKeyEnv, ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
+    assert.deepEqual(calls, ["/api/agents"]);
   } finally { globalThis.fetch = original; }
 });
 
 test("demo agent statuses contain no detected API variables", async () => {
-  for (const agent of await demoBackend.agents(false)) assert.deepEqual(agent.apiKeyEnv, []);
+  for (const agent of await demoBackend.agents()) assert.deepEqual(agent.apiKeyEnv, []);
 });
 
 test("development API billing mode reads and saves through /api/billing", async () => {
@@ -44,7 +42,7 @@ test("demo API billing mode starts at warn and keeps the saved mode", async () =
   await demoBackend.setBilling("warn");
 });
 
-test("the profile setup button posts to /api/agents/<id>/setup and the demo refuses it (ADR-0040)", async () => {
+test("sign-in asks for the person's own setup with no profile, and there is no setup action (ADR-0052)", async () => {
   const original = globalThis.fetch;
   const calls: string[] = [];
   globalThis.fetch = async (input, init) => {
@@ -52,8 +50,9 @@ test("the profile setup button posts to /api/agents/<id>/setup and the demo refu
     return new Response(JSON.stringify({ ok: true, message: "열림" }));
   };
   try {
-    assert.deepEqual(await devBackend.setup("codex"), { ok: true, message: "열림" });
-    assert.deepEqual(calls, ["POST /api/agents/codex/setup"]);
+    assert.deepEqual(await devBackend.login("codex"), { ok: true, message: "열림" });
+    assert.deepEqual(calls, ["POST /api/agents/codex/login"]);
   } finally { globalThis.fetch = original; }
-  assert.equal((await demoBackend.setup("codex")).ok, false);
+  assert.equal("setup" in devBackend, false);
+  assert.equal("setup" in demoBackend, false);
 });

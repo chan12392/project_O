@@ -7,9 +7,8 @@
 pub mod agy;
 pub mod billing;
 pub mod catalog;
-pub mod clean;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
@@ -21,7 +20,6 @@ use crate::run::plan::ProviderId;
 use crate::run::store::user_home;
 use crate::sys::proc;
 use crate::sys::resolve::{resolve_cli, which, CliCommand};
-use clean::LoginState;
 
 /// One CLI as the Settings and onboarding screens show it (`AgentStatus` in app/src/platform/backend/types.ts).
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -40,17 +38,25 @@ pub struct AgentStatus {
     pub install_hint: String,
     pub can_install: bool,
     pub install_url: String,
-    /// Checked with the project_O profile: that profile's state (ADR-0015). Absent for the person's own setup.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub profile: Option<clean::ProfileState>,
-    /// With the project_O profile on: why this CLI cannot run on it (프로필 미지원). Its sign-in
-    /// is then read from the person's own setup, and its cards are refused while the profile is on.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub profile_unsupported: Option<String>,
-    /// With the project_O profile on: why this CLI's profile cannot do a card's work until the
-    /// person finishes a one-time setup in the CLI (`clean::profile_not_ready`, ADR-0040).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub profile_not_ready: Option<String>,
+}
+
+/// Signed in or not, per the CLI's own status command (`Provider::read_login`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginState {
+    /// `None` when the status check could not tell.
+    pub logged_in: Option<bool>,
+    pub detail: String,
+}
+
+/// Reads a status command's answer (`Provider::read_login`); when the CLI's answer
+/// cannot tell, the first line it printed.
+pub fn read_login(provider: ProviderId, success: bool, stdout: &str, stderr: &str) -> LoginState {
+    providers::get(provider).read_login(success, stdout, stderr).unwrap_or_else(|| {
+        let said = format!("{stdout}\n{stderr}");
+        let first = said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("응답 없음");
+        LoginState { logged_in: None, detail: format!("상태를 알 수 없음: {}", first.chars().take(160).collect::<String>()) }
+    })
 }
 
 /// Authentication environment names understood by each CLI; values stay with the CLI.
@@ -118,13 +124,9 @@ fn version(provider: ProviderId, cli: &CliCommand) -> Option<String> {
     status.success().then(|| line.chars().take(80).collect())
 }
 
-/// Signed in, per the CLI's own status command: with the clean profile (as
-/// `o agents doctor` asks) or with the person's normal setup.
-fn login(root: &Path, provider: ProviderId, cli: &CliCommand, clean: bool) -> LoginState {
+/// Signed in, per the CLI's own status command with the person's own setup.
+fn login(provider: ProviderId, cli: &CliCommand) -> LoginState {
     if provider == ProviderId::Agy { return LoginState { logged_in: None, detail: crate::policy::AGY_UNAVAILABLE.into() }; }
-    if clean {
-        return clean::login_state(root, provider);
-    }
     let p = providers::get(provider);
     let mut command = cli_command(cli, p.status_args());
     command.envs(p.check_env().iter().copied());
@@ -133,13 +135,13 @@ fn login(root: &Path, provider: ProviderId, cli: &CliCommand, clean: bool) -> Lo
         command.current_dir(home);
     }
     match proc::capture(&mut command, Duration::from_secs(30)) {
-        Ok((status, out, err)) => clean::read_login(provider, status.success(), &out, &err),
+        Ok((status, out, err)) => read_login(provider, status.success(), &out, &err),
         Err(error) => LoginState { logged_in: None, detail: format!("상태 확인 {error}") },
     }
 }
 
 /// One CLI's status. A CLI on PATH that cannot be started without a shell counts as not installed.
-pub fn status_of(root: &Path, provider: ProviderId, clean: bool) -> AgentStatus {
+pub fn status_of(provider: ProviderId) -> AgentStatus {
     let o = providers::get(provider).official();
     let npm_ready = o.npm_package.is_some() && npm().is_some();
     let install_hint = match o.npm_package {
@@ -147,13 +149,12 @@ pub fn status_of(root: &Path, provider: ProviderId, clean: bool) -> AgentStatus 
         _ if o.script.starts_with("irm ") => format!("PowerShell: {}", o.script),
         _ => o.script.to_string(),
     };
-    let unsupported = providers::get(provider).profile_unsupported().filter(|_| clean);
     let found: Option<PathBuf> = which(provider.as_str());
     let cli = resolve_cli(provider.as_str());
     let (version, logged_in) = match &cli {
         Some(cli) => thread::scope(|s| {
             let version = s.spawn(|| version(provider, cli));
-            let login = s.spawn(|| if unsupported.is_some() { LoginState { logged_in: None, detail: String::new() } } else { login(root, provider, cli, clean) });
+            let login = s.spawn(|| login(provider, cli));
             (version.join().ok().flatten(), login.join().ok().and_then(|l| l.logged_in))
         }),
         None => (None, None),
@@ -169,16 +170,13 @@ pub fn status_of(root: &Path, provider: ProviderId, clean: bool) -> AgentStatus 
         install_hint,
         can_install: npm_ready,
         install_url: o.url.into(),
-        profile: (clean && cli.is_some()).then(|| clean::ProfileState::of(provider, logged_in)),
-        profile_unsupported: unsupported.map(str::to_string),
-        profile_not_ready: if clean && cli.is_some() { clean::profile_not_ready(root, provider) } else { None },
     }
 }
 
 /// Every CLI at once (each status check may take a while), in ProviderId::ALL order.
-pub fn status(root: &Path, clean: bool) -> Vec<AgentStatus> {
+pub fn status() -> Vec<AgentStatus> {
     thread::scope(|s| {
-        let checks: Vec<_> = ProviderId::ALL.into_iter().map(|p| s.spawn(move || status_of(root, p, clean))).collect();
+        let checks: Vec<_> = ProviderId::ALL.into_iter().map(|p| s.spawn(move || status_of(p))).collect();
         checks.into_iter().map(|check| check.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
     })
 }
@@ -216,9 +214,9 @@ pub fn install(provider: ProviderId) -> ActionResult {
 }
 
 /// Opens the CLI's official sign-in (`claude auth login`, `codex login`) in a
-/// console window of its own, with the clean profile when `clean`. Antigravity
+/// console window of its own, with the person's own setup. Antigravity
 /// signs in through the system: its official page opens instead.
-pub fn open_login(root: &Path, provider: ProviderId, clean: bool) -> ActionResult {
+pub fn open_login(provider: ProviderId) -> ActionResult {
     let p = providers::get(provider);
     let o = p.official();
     let Some(args) = p.login_args() else {
@@ -231,63 +229,13 @@ pub fn open_login(root: &Path, provider: ProviderId, clean: bool) -> ActionResul
     };
     let mut argv = cli.prefix.clone();
     argv.extend(args.iter().map(|a| a.to_string()));
-    let started = if clean { clean_console(root, provider, &cli, &argv) } else { proc::spawn_console(&cli.command, &argv, None, None) };
+    let started = proc::spawn_console(&cli.command, &argv, None, None);
     let shown = format!("{} {}", provider.as_str(), args.join(" "));
     match started {
         Ok(()) => {
-            let profile = if clean { " (깨끗한 테스트 프로필)" } else { "" };
-            ActionResult::new(true, format!("새 창에서 {} 공식 로그인({shown})을 진행하세요{profile}. 끝나면 상태를 다시 확인합니다.", o.name))
+            ActionResult::new(true, format!("새 창에서 {} 공식 로그인({shown})을 진행하세요. 끝나면 상태를 다시 확인합니다.", o.name))
         }
         Err(error) => ActionResult::new(false, format!("{shown} 창을 열지 못했습니다: {error}")),
-    }
-}
-
-/// The CLI in a console window of its own with the project_O profile's environment, started in
-/// that profile's home (as `o agents shell` runs it, but not attached to this process).
-fn clean_console(root: &Path, provider: ProviderId, cli: &CliCommand, argv: &[String]) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    let root = std::path::absolute(root)?;
-    #[cfg(not(target_os = "macos"))]
-    let root = root.to_path_buf();
-    let env = clean::environment(&root, provider)?;
-    proc::spawn_console(&cli.command, argv, Some(&env), Some(&clean::profile_home(&root, provider)))
-}
-
-/// Sets up and checks what the project_O profile needs before its cards can work, with no window
-/// (Codex's Windows sandbox, ADR-0040 개정 1): Codex's own setup through `codex app-server`, then
-/// one card-like `codex exec` that must run a real command (one small model call). The outcome is
-/// recorded beside the profile, and readiness (`clean::profile_not_ready`) follows that record.
-/// Run only when a person asks: Settings → 에이전트 or `o agents setup codex`.
-pub fn check_setup(home: &Path, root: &Path, provider: ProviderId) -> ActionResult {
-    let o = providers::get(provider).official();
-    if provider != ProviderId::Codex || !cfg!(windows) {
-        return ActionResult::new(true, format!("{}의 project_O 프로필은 따로 설정하거나 점검할 것이 없습니다.", o.name));
-    }
-    if resolve_cli(provider.as_str()).is_none() {
-        return ActionResult::new(false, format!("{}가 설치되어 있지 않습니다.", o.name));
-    }
-    let make = |args: &[&str]| clean::command(root, provider, args);
-    // The probe is agent work: the subscription billing mode refuses it as it would a card. Asked
-    // here so nothing starts, and again of the model command itself right before it runs: the mode
-    // may be changed while Codex's setup is waited for.
-    let billing = |command: &std::process::Command| billing::check_command(home, provider, command, true);
-    if let Err(why) = make(&[]).map_err(|e| e.to_string()).and_then(|c| billing(&c)) {
-        return ActionResult::new(false, why);
-    }
-    let profile = clean::profile_home(root, provider);
-    match providers::codex_sandbox::check(&profile, &make, &billing, &providers::codex_sandbox::DEADLINES) {
-        Ok(Err(why)) => ActionResult::new(false, why),
-        Ok(Ok(record)) => {
-            if !record.version.is_empty() {
-                providers::codex_sandbox::remember_version(&record.version);
-            }
-            if record.ok {
-                ActionResult::new(true, format!("Codex 샌드박스 점검을 통과했습니다({}). 이제 project_O 프로필의 Codex 카드를 쓸 수 있습니다.", record.version))
-            } else {
-                ActionResult::new(false, format!("Codex 샌드박스 점검에 실패해 그동안 Codex 카드는 다른 에이전트에 맡깁니다. {}", record.detail))
-            }
-        }
-        Err(error) => ActionResult::new(false, format!("Codex 샌드박스 점검 결과를 저장하지 못했습니다: {error}")),
     }
 }
 

@@ -67,13 +67,12 @@ impl Drop for RunningChild {
 }
 
 /// What a card starts with besides its plan: the slot it holds, the checked folder, its
-/// context section, the clean profile root and the spawner.
+/// context section and the spawner.
 pub(super) struct Start<'a> {
     pub(super) slot: Slot<'a>,
     pub(super) workdir: &'a Workdir,
     pub(super) workspace: Option<&'a str>,
     pub(super) context: Option<&'a str>,
-    pub(super) clean: Option<&'a Path>,
     pub(super) spawner: &'a Spawner,
     pub(super) yolo: bool,
     pub(super) dependencies: &'a [(String, String)],
@@ -83,7 +82,7 @@ pub(super) struct Start<'a> {
 pub(super) fn run_card(home: &Path, run_id: &str, plan: &Plan, card: &Card, start: Start) -> io::Result<CardStatus> {
     let attempt_started = now_iso();
     let attempt = read_events(home, run_id).iter().filter(|event| matches!(event, OEvent::CardStart { card_id, .. } if card_id == &card.id)).count() + 1;
-    let Start { mut slot, workdir, workspace, context, clean, spawner, yolo, dependencies, followup: approved_followup } = start;
+    let Start { mut slot, workdir, workspace, context, spawner, yolo, dependencies, followup: approved_followup } = start;
     let emit = |event: OEvent| append_event(home, run_id, &event);
     let dir = run_dir(home, run_id);
     let cards_dir = dir.join("cards");
@@ -114,7 +113,7 @@ pub(super) fn run_card(home: &Path, run_id: &str, plan: &Plan, card: &Card, star
     let fallback_attempt = plan.cards.iter().find(|c| c.id == card.id).is_some_and(|original| original.provider != card.provider);
     let mut followup_lock = None;
     let followup = if let Some((source, target)) = approved_followup.filter(|_| !fallback_attempt) {
-        if plan.cards.len() != 1 || target.card.id != card.id || target.card.provider != card.provider || target.card.model != card.model || target.project != plan.project || target.clean != clean.is_some() || yolo {
+        if plan.cards.len() != 1 || target.card.id != card.id || target.card.provider != card.provider || target.card.model != card.model || target.project != plan.project || target.clean || yolo {
             return Err(io::Error::other("이어갈 작업 정보가 바뀌어 시작하지 않았습니다"));
         }
         let mut locks = home.join("session-locks");
@@ -128,7 +127,7 @@ pub(super) fn run_card(home: &Path, run_id: &str, plan: &Plan, card: &Card, star
             }
         };
         fs::create_dir_all(&locks)?;
-        let lock = OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!("{}-{}-{}.lock", card.provider, target.clean, key)))?;
+        let lock = OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!("{}-{}.lock", card.provider, key)))?;
         lock.try_lock().map_err(|_| io::Error::other("이 에이전트의 후속 작업이 이미 실행 중입니다"))?;
         followup_lock = Some(lock);
         Some(target)
@@ -162,18 +161,8 @@ pub(super) fn run_card(home: &Path, run_id: &str, plan: &Plan, card: &Card, star
             return Ok(CardStatus::Failed);
         }
     }
-    // ADR-0040: a sandboxed card whose project_O profile still needs its one-time setup (Codex's
-    // Windows sandbox) would end "done" having changed nothing, so it ends failed with the reason.
-    if let Some(why) = clean.filter(|_| !yolo).and_then(|root| clean::profile_not_ready(root, card.provider)) {
-        drop(slot);
-        emit(end(CardStatus::Failed, Some(why), None))?;
-        return Ok(CardStatus::Failed);
-    }
     if crate::providers::get(card.provider).terminal_card() {
         return super::terminal_card::run(home, run_id, plan, card, cwd, context, spawner, dependencies, slot);
-    }
-    if clean.is_some() && card.provider == ProviderId::Devin {
-        emit(OEvent::CardTool { at: now_iso(), card_id: card.id.clone(), name: "프로필".into(), summary: crate::providers::devin::OWN_PROFILE_NOTICE.into() })?;
     }
     let checked_plan = Plan { project: cwd.to_string(), ..plan.clone() };
     let mut spec = launch_spec_for(card, &checked_plan, &TeamChannel { run_id, run_dir: &dir_text }, context, yolo);
@@ -209,7 +198,7 @@ pub(super) fn run_card(home: &Path, run_id: &str, plan: &Plan, card: &Card, star
                 ProviderId::Codex => { spec.args.pop(); spec.args.extend(["resume".into(), session.clone(), "-".into()]); }
                 ProviderId::Claude => spec.args.extend(["--resume".into(), session.clone()]),
                 ProviderId::OpenCode => {
-                    crate::providers::opencode::check_session(clean, Path::new(cwd), session).map_err(io::Error::other)?;
+                    crate::providers::opencode::check_session(Path::new(cwd), session).map_err(io::Error::other)?;
                     spec.args.extend(["--session".into(), session.clone()]);
                 }
                 ProviderId::Devin => {
@@ -252,12 +241,6 @@ pub(super) fn run_card(home: &Path, run_id: &str, plan: &Plan, card: &Card, star
     #[cfg(windows)]
     let mut watcher_executable = None;
     let spawned = spawner(&spec, cwd).and_then(|mut command| {
-        // A clean card sees nothing of this process's environment but the kept system variables.
-        // Devin cannot move into a profile (ADR-0016): it keeps the person's home, not their tokens.
-        if let Some(root) = clean {
-            let env = if card.provider == ProviderId::Devin { clean::own_home_environment(card.provider) } else { clean::environment(root, card.provider)? };
-            command.env_clear().envs(env);
-        }
         command.envs(&spec.env);
         crate::agents::billing::check(home, card.provider, &command).map_err(io::Error::other)?;
         if fallback_attempt { crate::usage::fallback::check_enabled(home, &crate::usage::fallback::Target { provider: card.provider, model: card.model.clone().unwrap_or_default() }).map_err(io::Error::other)?; }
@@ -616,7 +599,7 @@ pub(super) fn run_card(home: &Path, run_id: &str, plan: &Plan, card: &Card, star
         accounting.source_end = raw_file.metadata()?.len();
         let at = now_iso();
         let source = format!("runs/{run_id}/cards/{log_id}.raw.jsonl");
-        if let Some(usage) = accounting.settle(home, &crate::usage::accounting::profile(card.provider, clean), &format!("run:{run_id}:{}:{}:{attempt}", card.id, card.provider), &source, &at, exited && !pipes_incomplete, Vec::new())? {
+        if let Some(usage) = accounting.settle(home, &crate::usage::accounting::profile(card.provider), &format!("run:{run_id}:{}:{}:{attempt}", card.id, card.provider), &source, &at, exited && !pipes_incomplete, Vec::new())? {
             emit(OEvent::CardUsageSettled { at, card_id: card.id.clone(), usage: Box::new(usage) })?;
         }
     }
@@ -634,13 +617,13 @@ pub(super) fn run_card(home: &Path, run_id: &str, plan: &Plan, card: &Card, star
         let attempt = (|| -> Result<Option<(Card, Reservation)>, String> {
             if !exited || held || pipes_incomplete { return Err("원래 프로세스와 자원 예약의 종료를 확인하지 못했습니다".into()); }
             if !safe_handoff { return Err("셸·외부 도구 실행 결과가 불명확해 자동으로 이어갈 수 없습니다".into()); }
-            let Some(target) = crate::usage::fallback::prepare(home, card.provider, card.effort.as_deref(), false, clean, Path::new(cwd))? else { return Ok(None) };
+            let Some(target) = crate::usage::fallback::prepare(home, card.provider, card.effort.as_deref(), false, Path::new(cwd))? else { return Ok(None) };
             let next = crate::usage::fallback::card(card, &target, result.as_deref().unwrap_or_default());
             let mut checked_card = next.clone();
             checked_card.depends_on.clear();
             let checked = Plan { project: workdir.checked.clone(), cards: vec![checked_card], ..plan.clone() };
             let ctx = policy_context(home, Utc::now()).map_err(|e| e.to_string())?;
-            let validation = check_plan_in(&serde_json::to_value(&checked).map_err(|e| e.to_string())?, &ctx, RunMode { profile: Profile::of_clean(clean.is_some()), context: context.is_some(), yolo });
+            let validation = check_plan_in(&serde_json::to_value(&checked).map_err(|e| e.to_string())?, &ctx);
             if !validation.violations.is_empty() { return Err(validation.violations.iter().map(|v| v.message.as_str()).collect::<Vec<_>>().join(" / ")); }
             crate::usage::fallback::claim(home, &format!("run:{run_id}:{}", card.id), &target)?;
             let reservation = match reserve_slot(home, run_id, &next, &workdir.checked, Utc::now()).map_err(|e| e.to_string())? {
@@ -656,7 +639,7 @@ pub(super) fn run_card(home: &Path, run_id: &str, plan: &Plan, card: &Card, star
         match attempt {
             Ok(Some((next, reservation))) => {
                 let slot = Slot { home, reservation, started: false, marked: false, exited: Arc::new(AtomicBool::new(false)), best_effort: BEST_EFFORT_EXIT };
-                return run_card(home, run_id, plan, &next, Start { slot, workdir, workspace: Some(cwd), context, clean, spawner, yolo, dependencies, followup: None });
+                return run_card(home, run_id, plan, &next, Start { slot, workdir, workspace: Some(cwd), context, spawner, yolo, dependencies, followup: None });
             }
             Ok(None) => {}
             Err(why) => { result = Some(format!("{}\n자동 전환 중단: {why}", result.unwrap_or_default())); }

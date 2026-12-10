@@ -1,7 +1,7 @@
 mod support;
 
 use std::{fs, path::Path, process::Command, sync::{Arc, Mutex}};
-use o_core::{run::{events::{CardStatus, OEvent}, plan::{Card, Plan, ProviderId}, mode::{Profile, RunMode}, runner::{self, Spawner}, store}, sys::proc};
+use o_core::{run::{events::{CardStatus, OEvent}, plan::{Card, Plan, ProviderId}, mode::RunMode, runner::{self, Spawner}, store}, sys::proc};
 use serde_json::json;
 
 fn main() {
@@ -173,7 +173,7 @@ fn exercise(base: &Path, isolated: bool, scenario: &'static str) {
     fs::write(home.join("settings.json"), json!({"subscriptionFallback":{"enabled":scenario != "off","target":{"provider":"codex","model":if scenario == "invalid-model" { "unavailable-model" } else { "target-model" }}}}).to_string()).unwrap();
     o_core::run::ram::write_enabled(&home, false).unwrap();
     let plan = Plan { title: "fixture".into(), project: project.to_string_lossy().into_owned(), cards: vec![Card { id: "a".into(), provider: ProviderId::Claude, role: None, task: "Read file.txt".into(), model: Some("source-model".into()), effort: Some("medium".into()), depends_on: vec![], resources: vec![] }] };
-    if isolated { runner::prepare_isolated(&home, "run", &plan, &RunMode { profile: Profile::Own, context: false, yolo: false }).unwrap(); }
+    if isolated { runner::prepare_isolated(&home, "run", &plan, &RunMode { context: false, yolo: false }).unwrap(); }
     else { store::create_run(&home, "run", &plan).unwrap(); }
     let original = fs::read(store::run_dir(&home, "run").join("plan.json")).unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -186,8 +186,8 @@ fn exercise(base: &Path, isolated: bool, scenario: &'static str) {
         launch.current_dir(cwd).args(["fixture-card", spec.bin.as_str(), scenario]);
         Ok(launch)
     });
-    let input = o_core::run::input::RunInput::new(&home, "run", &plan, RunMode { profile: Profile::Own, context: false, yolo: false }, isolated, false);
-    assert_eq!(runner::run_input(&input, None, spawner).unwrap(), if scenario == "success" { CardStatus::Done } else { CardStatus::Failed });
+    let input = o_core::run::input::RunInput::new(&home, "run", &plan, RunMode { context: false, yolo: false }, isolated, false);
+    assert_eq!(runner::run_input(&input, spawner).unwrap(), if scenario == "success" { CardStatus::Done } else { CardStatus::Failed });
     let seen = seen.lock().unwrap();
     let attempted = !matches!(scenario, "off" | "invalid-model" | "unsafe-tool");
     assert_eq!(seen.len(), if attempted { 2 } else { 1 });
@@ -231,7 +231,7 @@ fn lead_fallback(base: &Path, preblocked: bool) {
         Ok(launch)
     };
     let project = project.to_string_lossy();
-    let req = SendRequest { project: &project, thread: None, provider: ProviderId::Claude, model: Some("source-model"), effort: Some("medium"), text: "Read the project", attach: &[], fresh: false, clean: None, yolo: false };
+    let req = SendRequest { project: &project, thread: None, provider: ProviderId::Claude, model: Some("source-model"), effort: Some("medium"), text: "Read the project", attach: &[], fresh: false, yolo: false };
     let events = lead::send(&home, &req, &spawner).unwrap();
     assert_eq!(*seen.lock().unwrap(), if preblocked { vec!["codex"] } else { vec!["claude", "codex"] });
     assert_eq!(events.iter().filter(|e| matches!(e, LeadEvent::Fallback { .. })).count(), 1);

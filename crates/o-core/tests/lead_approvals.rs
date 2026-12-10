@@ -77,7 +77,7 @@ fn turn(case: &Case, limit: Duration, answer: impl FnOnce(&Path, &str, &str)) ->
     };
     thread::scope(|scope| {
         let sending = scope.spawn(|| {
-            let request = SendRequest { project: &case.project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "hello.txt를 만들어 줘", attach: &[], fresh: false, clean: None, yolo: false };
+            let request = SendRequest { project: &case.project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "hello.txt를 만들어 줘", attach: &[], fresh: false, yolo: false };
             lead::send_within(&case.home, &request, &spawner, limit).unwrap()
         });
         let deadline = Instant::now() + Duration::from_secs(20);

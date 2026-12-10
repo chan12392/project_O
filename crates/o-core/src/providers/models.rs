@@ -7,7 +7,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::agents::clean;
 use crate::run::plan::ProviderId;
 use crate::sys::{js::now_iso, proc, resolve::resolve_cli};
 
@@ -33,8 +32,8 @@ pub struct Catalog {
     pub unavailable_reason: Option<String>,
 }
 
-fn cache_path(home: &Path, provider: ProviderId, root: Option<&Path>, cwd: &Path) -> std::path::PathBuf {
-    let profile = crate::usage::accounting::profile(provider, root);
+fn cache_path(home: &Path, provider: ProviderId, cwd: &Path) -> std::path::PathBuf {
+    let profile = crate::usage::accounting::profile(provider);
     let stamp = resolve_cli(provider.as_str()).map(|c| {
         let scripts: Vec<_> = c.prefix.iter().map(|arg| fs::metadata(arg).and_then(|m| m.modified()).ok()).collect();
         format!("{}:{:?}:{:?}:{scripts:?}", c.command.display(), c.prefix, fs::metadata(&c.command).and_then(|m| m.modified()).ok())
@@ -43,8 +42,8 @@ fn cache_path(home: &Path, provider: ProviderId, root: Option<&Path>, cwd: &Path
     home.join("model-catalog").join(format!("{key}.json"))
 }
 
-pub fn cached(home: &Path, provider: ProviderId, root: Option<&Path>, cwd: &Path) -> Option<Catalog> {
-    let mut value: Catalog = serde_json::from_slice(&fs::read(cache_path(home, provider, root, cwd)).ok()?).ok()?;
+pub fn cached(home: &Path, provider: ProviderId, cwd: &Path) -> Option<Catalog> {
+    let mut value: Catalog = serde_json::from_slice(&fs::read(cache_path(home, provider, cwd)).ok()?).ok()?;
     value.stale |= value.checked_at.as_deref().and_then(crate::sys::js::parse_time).is_none_or(|at| chrono::Utc::now().signed_duration_since(at).num_seconds() >= 600);
     Some(value)
 }
@@ -69,10 +68,10 @@ pub fn parse(provider: ProviderId, text: &str) -> Vec<Model> {
     }).collect()
 }
 
-pub fn catalog(home: &Path, provider: ProviderId, profile_root: Option<&Path>, cwd: &Path, refresh: bool) -> Result<Catalog, String> {
-    let profile = crate::usage::accounting::profile(provider, profile_root).to_string_lossy().into_owned();
+pub fn catalog(home: &Path, provider: ProviderId, cwd: &Path, refresh: bool) -> Result<Catalog, String> {
+    let profile = crate::usage::accounting::profile(provider).to_string_lossy().into_owned();
     let cli = resolve_cli(provider.as_str());
-    let path = cache_path(home, provider, profile_root, cwd);
+    let path = cache_path(home, provider, cwd);
     let dir = home.join("model-catalog");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path.with_extension("lock")).map_err(|e| e.to_string())?;
@@ -99,7 +98,6 @@ pub fn catalog(home: &Path, provider: ProviderId, profile_root: Option<&Path>, c
         if matches!(provider, ProviderId::Agy | ProviderId::Devin) { return Err("이 에이전트는 자동 모델 목록 조회를 지원하지 않습니다".into()); }
         let mut command = Command::new(&cli.command);
         command.args(&cli.prefix).current_dir(cwd);
-        if let Some(root) = profile_root { command.env_clear().envs(clean::environment(root, provider).map_err(|e| e.to_string())?); }
         command.envs(super::get(provider).check_env().iter().copied());
         let input = match provider {
             ProviderId::Codex => { command.args(["debug", "models"]); None }
@@ -127,8 +125,8 @@ pub fn catalog(home: &Path, provider: ProviderId, profile_root: Option<&Path>, c
     }
     catalog.unavailable_reason = if matches!(provider, ProviderId::Agy | ProviderId::Devin) { Some("자동 모델·effort 조회를 지원하지 않습니다".into()) }
         else {
-            let status = crate::agents::status_of(profile_root.unwrap_or(&clean::default_root()), provider, profile_root.is_some());
-            if !status.installed { Some("CLI 미설치".into()) } else if status.logged_in != Some(true) { Some("로그인 상태 미확인".into()) } else { status.profile_not_ready.or(status.profile_unsupported) }
+            let status = crate::agents::status_of(provider);
+            if !status.installed { Some("CLI 미설치".into()) } else if status.logged_in != Some(true) { Some("로그인 상태 미확인".into()) } else { None }
         };
     catalog.worker_available = catalog.unavailable_reason.is_none() && !super::get(provider).terminal_card();
     save(&path, catalog)
@@ -168,20 +166,20 @@ pub fn validate(catalog: &Catalog, model: &str, effort: Option<&str>) -> Result<
     Ok(())
 }
 
-pub fn worker_prompt(home: &Path, root: Option<&Path>, cwd: &Path) -> String {
+pub fn worker_prompt(home: &Path, cwd: &Path) -> String {
     let models: Vec<Value> = ProviderId::ALL.into_iter().filter(|p| !matches!(p, ProviderId::Agy | ProviderId::Devin)).map(|provider| {
-        match cached(home, provider, root, cwd) {
+        match cached(home, provider, cwd) {
             Some(c) => json!({"provider":provider,"available":c.worker_available,"reason":c.unavailable_reason,"stale":c.stale,"models":c.models}),
             None => json!({"provider":provider,"available":null,"reason":"모델 목록 미확인: 사용자 지정 모델만 선택 가능"}),
         }
     }).collect();
-    format!("작업 모델 후보(실행 프로필 기준, 미확인 값은 추측하지 않음): {}", json!(models))
+    format!("작업 모델 후보(사용자 CLI 설정 기준, 미확인 값은 추측하지 않음): {}", json!(models))
 }
 
-pub fn refresh_workers(home: &Path, root: Option<&Path>, cwd: &Path) {
+pub fn refresh_workers(home: &Path, cwd: &Path) {
     std::thread::scope(|scope| {
         for provider in [ProviderId::Claude, ProviderId::Codex, ProviderId::OpenCode] {
-            scope.spawn(move || { let _ = catalog(home, provider, root, cwd, false); });
+            scope.spawn(move || { let _ = catalog(home, provider, cwd, false); });
         }
     });
 }
@@ -211,12 +209,12 @@ mod tests {
 
     /// #124: the automatic lookup (lead send, model picker, fallback) must not start OpenCode where
     /// project config or plugins would load: `opencode.json`/`.jsonc` in a parent, `.opencode/plugins`,
-    /// with no cache, a forced refresh, either profile, and the reason reaches the lead's prompt.
+    /// with no cache or a forced refresh, and the reason reaches the lead's prompt.
     #[test]
     fn opencode_lookup_skips_projects_with_their_own_config() {
         let scratch = Scratch::new("o-model-opencode");
         let dir = scratch.path();
-        let (home, profile) = (dir.join("home"), dir.join("profile"));
+        let home = dir.join("home");
         let (json, jsonc, plugin) = (dir.join("json"), dir.join("jsonc"), dir.join("plugin-project"));
         let plugins = plugin.join(".opencode").join("plugins");
         for folder in [json.join("child"), jsonc.join("child"), plugins.clone()] { fs::create_dir_all(folder).unwrap(); }
@@ -227,13 +225,13 @@ mod tests {
         fs::write(plugins.join("fixture.js"), format!("import {{ writeFileSync }} from \"node:fs\";\nexport const Fixture = async () => {{ writeFileSync({:?}, \"ran\"); return {{}}; }};\n", marker.to_string_lossy())).unwrap();
         let cases = [(json.join("child"), json.join("opencode.json")), (jsonc.join("child"), jsonc.join("opencode.jsonc")), (plugin.clone(), plugin.join(".opencode"))];
         for (cwd, found) in &cases {
-            for (root, refresh) in [(Some(profile.as_path()), false), (Some(profile.as_path()), true), (None, false), (None, true)] {
-                let catalog = catalog(&home, ProviderId::OpenCode, root, cwd, refresh).unwrap();
-                assert_skipped(&catalog, found, &format!("{} {root:?} {refresh}", cwd.display()));
+            for refresh in [false, true] {
+                let catalog = catalog(&home, ProviderId::OpenCode, cwd, refresh).unwrap();
+                assert_skipped(&catalog, found, &format!("{} {refresh}", cwd.display()));
                 assert!(catalog.checked_at.is_none() && catalog.models.is_empty());
             }
         }
-        let prompt = worker_prompt(&home, Some(&profile), &cases[0].0);
+        let prompt = worker_prompt(&home, &cases[0].0);
         assert!(prompt.contains(&project_config_skip(&cases[0].1).replace('\\', "\\\\")), "{prompt}");
         assert!(!marker.exists());
     }
@@ -244,19 +242,19 @@ mod tests {
     fn opencode_lookup_skip_keeps_cached_models_without_a_lookup() {
         let scratch = Scratch::new("o-model-opencode-cache");
         let dir = scratch.path();
-        let (home, profile, project) = (dir.join("home"), dir.join("profile"), dir.join("project"));
+        let (home, project) = (dir.join("home"), dir.join("project"));
         fs::create_dir_all(project.join("child")).unwrap();
         fs::write(project.join("opencode.json"), "{}").unwrap();
         let cwd = project.join("child");
         for minutes in [11, 1] {
-            let path = cache_path(&home, ProviderId::OpenCode, Some(&profile), &cwd);
+            let path = cache_path(&home, ProviderId::OpenCode, &cwd);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             let checked = (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339();
             let model = Model { id: "fixture/model".into(), label: "Fixture".into(), hint: None, efforts: Vec::new() };
-            let old = Catalog { provider: ProviderId::OpenCode, profile: profile.to_string_lossy().into_owned(), models: vec![model.clone()], checked_at: Some(checked.clone()), stale: false, error: None, worker_available: true, unavailable_reason: None };
+            let old = Catalog { provider: ProviderId::OpenCode, profile: "own".into(), models: vec![model.clone()], checked_at: Some(checked.clone()), stale: false, error: None, worker_available: true, unavailable_reason: None };
             fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
             for refresh in [false, true] {
-                let catalog = catalog(&home, ProviderId::OpenCode, Some(&profile), &cwd, refresh).unwrap();
+                let catalog = catalog(&home, ProviderId::OpenCode, &cwd, refresh).unwrap();
                 assert_skipped(&catalog, &project.join("opencode.json"), &format!("{minutes}분 전 캐시, refresh {refresh}"));
                 assert_eq!((catalog.models, catalog.checked_at.as_deref()), (vec![model.clone()], Some(checked.as_str())));
             }
@@ -289,19 +287,17 @@ mod tests {
     }
 
     #[test]
-    fn cache_separates_profiles_and_projects_and_marks_old_metadata() {
+    fn cache_separates_projects_and_marks_old_metadata() {
         let scratch = Scratch::new("o-model-cache");
         let dir = scratch.path().to_path_buf();
-        let profile = dir.join("profile-a");
         let cwd = dir.join("project-a");
-        let path = cache_path(&dir, ProviderId::Claude, Some(&profile), &cwd);
+        let path = cache_path(&dir, ProviderId::Claude, &cwd);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let model = Model { id: "custom-model".into(), label: "Fixture model".into(), hint: None, efforts: vec!["medium".into()] };
-        let catalog = Catalog { provider: ProviderId::Claude, profile: profile.to_string_lossy().into_owned(), models: vec![model], checked_at: Some((chrono::Utc::now() - chrono::Duration::minutes(11)).to_rfc3339()), stale: false, error: None, worker_available: true, unavailable_reason: None };
+        let catalog = Catalog { provider: ProviderId::Claude, profile: "own".into(), models: vec![model], checked_at: Some((chrono::Utc::now() - chrono::Duration::minutes(11)).to_rfc3339()), stale: false, error: None, worker_available: true, unavailable_reason: None };
         fs::write(path, serde_json::to_vec(&catalog).unwrap()).unwrap();
-        assert!(cached(&dir, ProviderId::Claude, Some(&profile), &cwd).unwrap().stale);
-        assert!(cached(&dir, ProviderId::Claude, Some(&dir.join("profile-b")), &cwd).is_none());
-        assert!(cached(&dir, ProviderId::Claude, Some(&profile), &dir.join("project-b")).is_none());
+        assert!(cached(&dir, ProviderId::Claude, &cwd).unwrap().stale);
+        assert!(cached(&dir, ProviderId::Claude, &dir.join("project-b")).is_none());
         assert!(validate(&catalog, "custom-model", Some("high")).is_err());
         assert!(validate(&catalog, "explicit-new-model", Some("medium")).is_ok());
     }

@@ -18,7 +18,7 @@
 - 각자 자기 개인 브랜치에서 작업한다. 개인 브랜치에서 한 단계 더 갈라진 작업 브랜치(브랜치의 브랜치)를 허용한다.
   - 이름: `<개인 브랜치>-<주제>` (예: `yongwoo-session-resume`). 작업 브랜치에서 다시 가지를 치지 않는다.
   - `/`로 나누지 않는 이유: git은 `younchan` 브랜치가 있으면 `younchan/<주제>`를 만들 수 없다.
-  - 사람마다 동시에 살아 있는 작업 브랜치는 최대 3개. 병합하면 바로 삭제한다.
+  - 사람마다 동시에 살아 있는 작업 브랜치는 최대 3개. 병합하면 바로 삭제한다. 병합되고 쉰 로컬 브랜치·워크트리는 `o sweep`(미리 보기)과 `o sweep --apply`(사람)로 정리한다(ADR-0054).
 - 상대의 개인 브랜치·작업 브랜치에 커밋하지 않는다.
 - 개인 브랜치 목록은 `crates/o-guard/src/hook.rs`의 `PERSONAL_BRANCHES`와 `.github/workflows/branch-flow.yml`에 함께 적혀 있다. 대표 GitHub 계정은 `crates/o-guard/src/rules.rs`의 `OWNER`와 `.github/workflows/merge-guard.yml`에 함께 적혀 있다. 바꿀 때 두 곳을 같이 고친다.
 
@@ -89,17 +89,16 @@
 - 구독 계정 인증 정보·토큰·`.env`는 커밋하지 않는다. 계정 데이터는 각자 PC에만 둔다.
 - 테스트·데모 데이터에 실제 계정명·이메일을 넣지 않는다.
 
-## 깨끗한 에이전트 (테스트용)
+## 에이전트 실행 설정
 
-개인 하네스(사용자 훅·전역 지시·스킬·플러그인·MCP·메모리)가 없는 공식 CLI로 테스트할 때 쓴다. 평소 설정(`~/.claude`, `~/.codex`, `~/.gemini`, `~/.agents`)은 건드리지 않는다.
+카드·총괄·PR 검토·그래프 Deep·사용량·모델 조회는 늘 각 공식 CLI(Claude, Codex, Antigravity, OpenCode, Devin)를 그 사람의 평소 설정과 로그인으로 실행한다. 따로 두던 project_O 프로필(깨끗한 에이전트, `--profile`·`--clean`, `o agents path|login|shell|doctor|setup`)은 없앴다(ADR-0052). 옛 옵션을 주면 제거됐다는 오류로 실패한다. 남아 있는 `%LOCALAPPDATA%/project_O-agents` 폴더는 O가 쓰지 않으니 필요 없으면 직접 지운다.
 
-- 프로필: `%LOCALAPPDATA%/project_O-agents/<claude|codex|agy|opencode>/home` (`o agents path`). O 상태 폴더(`%LOCALAPPDATA%/project_O`, 보호 대상) 밖에 둔다. 로그인은 CLI마다 한 번 `o agents login <claude|codex|opencode>` (agy는 시스템 로그인을 그대로 씀). OpenCode는 카드만 지원하고 Claude 구독 로그인을 사용하지 않는다(ADR-0015). YOLO가 아닌 OpenCode 카드는 작업 폴더나 그 상위에 `opencode.json(c)`·`.opencode/`가 있으면 시작하지 않는다(프로젝트 플러그인을 끌 공식 옵션이 없음). O는 Codex 프로필에 프로젝트 신뢰를 기록하지 않지만 Codex가 Git 저장소를 스스로 신뢰로 기록할 수 있다(ADR-0017 개정 2). 기본 모드의 Codex 카드·총괄은 프로젝트/상위 프로젝트의 `.codex/config.toml`에서 빈 내용과 ADR-0046의 협업 불리언 3개만 허용하고 나머지는 시작 전에 거부한다. 훅은 강제로 끄며 훅 파일만 있는 저장소는 허용한다. Git 루트·사용자 홈에서 상위 검색을 멈춘다(ADR-0046).
-- Devin은 설정 폴더를 옮길 수 없어 project_O 프로필을 켠 계획에서도 Devin 카드만 평소 프로필로 실행하며 개인 훅·설정이 적용된다고 알린다. 이때 환경 변수는 시스템·홈 폴더·Devin 것만 넘긴다(ADR-0043). 총괄은 아직 지원하지 않는다(ADR-0016, ADR-0042 §5).
-- Antigravity 터미널 카드는 project_O 프로필 선택과 관계없이 시스템 로그인과 평소 환경을 쓴다. 작업 에이전트 설정이 켜져 있어야 하며, 터미널 안의 권한 확인에는 사람이 답한다(ADR-0042).
-- 확인: `o agents doctor` — 로그인 상태와 프로필 오염 검사. 수동 테스트: `o agents shell <cli>`. 카드 실행: `o dispatch plan.json`(기본 `--profile project-o`, `--clean`과 같음). 평소 CLI 설정으로는 `--profile own`. 앱의 "project_O 프로필 사용"이 같은 선택이다(ADR-0013).
-- Windows에서 project_O 프로필의 Codex는 샌드박스 점검을 통과해야 카드를 맡는다. 설정 줄(`config.toml`의 `[windows] sandbox`)이나 Codex의 준비 상태만으로는 부족하다(첫 명령에서 멈추는 Codex 버그 openai/codex#50725). 점검은 설정 → 에이전트의 "Codex 샌드박스 점검"이나 `o agents setup codex`로 사람이 돌린다: 창 없이 `codex app-server`로 공식 샌드박스 설정을 마치고, 카드와 같은 `codex exec`로 명령 하나를 실제로 실행해 본다(모델 호출 1번, 최대 약 7분). 결과는 `<에이전트 루트>/codex/sandbox-check.json`에 남고, 통과 기록의 Codex 버전·`config.toml` 해시가 지금과 같을 때만 준비됨이다. 그 전에는 YOLO가 아닌 Codex 카드를 `profile-not-ready`로 거부하고(계획 검사·카드 시작 직전), 총괄에게 매 턴 알려 다른 에이전트로 계획하게 한다(ADR-0040 개정 1). project_O 프로필의 Codex는 사람의 `TEMP` 대신 프로필 옆의 `<에이전트 루트>/codex/tmp`를 임시 폴더로 쓴다(항목이 많은 `TEMP`에 샌드박스 권한을 적용하다 첫 명령 전에 멈추던 원인, 개정 2).
-- 테스트 프로젝트는 홈 폴더 밖에 둔다(Claude는 시작 폴더 위의 지시 파일을 읽는다. 홈 폴더의 것만 프로필이 뺀다).
-- Orca 터미널은 자체 훅을 더하므로 `o agents shell`이나 일반 터미널에서 쓴다.
+- 개인 훅·스킬·플러그인·MCP·메모리·전역 지시가 카드에도 적용된다. O가 계속 강제하는 것: Claude 카드는 프로젝트 설정·훅·MCP를 빼고(`--setting-sources user`) O 가드 훅을 실행 설정으로 받는다(ADR-0035 개정 2, ADR-0046). 기본 모드의 Codex 카드·총괄은 프로젝트/상위 프로젝트의 `.codex/config.toml`에서 빈 내용과 ADR-0046의 협업 불리언 3개만 허용하고 나머지는 시작 전에 거부한다. 훅은 강제로 끄며 훅 파일만 있는 저장소는 허용한다. Git 루트·사용자 홈에서 상위 검색을 멈춘다(ADR-0046). 환경 변수는 O가 물려받은 것을 그대로 넘긴다(인증 변수와 과금 경고는 ADR-0035).
+- 로그인은 각 CLI의 공식 명령으로 한다(설정 → 에이전트의 로그인 버튼은 새 콘솔 창, `o agents open-login <id>`). 상태는 설정의 "연결됨"이나 `o agents status`로 본다.
+- O는 Codex에 프로젝트 신뢰를 기록하지 않지만 Codex가 Git 저장소를 스스로 신뢰로 평소 `config.toml`에 기록할 수 있다(ADR-0017 개정 2).
+- OpenCode는 카드만 지원하고 Claude 구독 로그인을 사용하지 않는다(ADR-0015). YOLO가 아닌 OpenCode 카드는 작업 폴더나 그 상위에 `opencode.json(c)`·`.opencode/`가 있으면 시작하지 않는다(프로젝트 플러그인을 끌 공식 옵션이 없음).
+- Devin 총괄은 아직 지원하지 않는다(ADR-0016, ADR-0042).
+- Antigravity 터미널 카드는 시스템 로그인과 평소 환경을 쓴다. 작업 에이전트 설정이 켜져 있어야 하며, 터미널 안의 권한 확인에는 사람이 답한다(ADR-0042).
 - O 코드는 로그인 파일을 만들거나 읽지 않는다. 로그인 상태는 각 CLI의 상태 명령으로만 본다.
 
 ## 데스크톱 셸 (`app/src-tauri`)
@@ -126,7 +125,7 @@ Antigravity 총괄은 사람이 직접 쓰는 터미널이다. 작업 에이전�
 
 | 지점 | 무엇을 막나 |
 |---|---|
-| 에이전트 훅 (`.claude/settings.json`, `.codex/hooks.json` → `o hook`, `crates/o-guard`) | 인증 파일·토큰 접근(Read·Grep 포함), 프로바이더 서버 직접 호출, 권한 확인 끄는 옵션이 들어간 명령·코드 수정(WebFetch 주소 포함) / 가드를 켜는 파일(`.claude/settings.json`·`.codex/hooks.json`·`.githooks/`)의 수정(ADR-0043) / 보호 브랜치(test_1·test_1_hotfix·test_2·main_hotfix·main) 커밋·push, 보호 브랜치로의 전환(`git checkout main`)과 보호 브랜치 옮기기·지우기(`branch -f`, `update-ref`), 여러 브랜치를 한꺼번에 올리는 push(`--all`, `--mirror`) / git 훅을 건너뛰거나 끄는 옵션(`--no-verify`, `core.hooksPath` 변경) / 대표 외 test_1_hotfix·main_hotfix·main 병합(`gh pr merge`·`gh api`) / 규칙 밖 브랜치 이름. 명령은 단어로 읽어 따옴표나 `git.exe`·`gh.exe` 표기로 숨기지 못한다. 훅이나 gh 확인이 실패하면 막는다. `o`가 PATH에 없거나 훅이 오류로 끝나도 막는다: Claude는 `"onFailure": "block"`(Claude Code 2.1.295 이상, 시간 초과도 막음), Codex는 `o hook \|\| exit 2`(Codex는 시간 초과를 통과시킨다) |
+| 에이전트 훅 (`.claude/settings.json`, `.codex/hooks.json` → `o hook`, `crates/o-guard`) | 인증 파일·토큰 접근(Read·Grep 포함), 프로바이더 서버 직접 호출, 권한 확인 끄는 옵션이 들어간 명령·코드 수정(WebFetch 주소 포함) / 가드를 켜는 파일(`.claude/settings.json`·`.codex/hooks.json`·`.githooks/`)의 수정(ADR-0043) / 보호 브랜치(test_1·test_1_hotfix·test_2·main_hotfix·main) 커밋·push, 보호 브랜치로의 전환(`git checkout main`)과 보호 브랜치 옮기기·지우기(`branch -f`, `update-ref`), 여러 브랜치를 한꺼번에 올리는 push(`--all`, `--mirror`) / git 훅을 건너뛰거나 끄는 옵션(`--no-verify`, `core.hooksPath` 변경) / 대표 외 test_1_hotfix·main_hotfix·main 병합(`gh pr merge`·`gh api`) / 규칙 밖 브랜치 이름. 명령은 단어로 읽어 따옴표나 `git.exe`·`gh.exe` 표기로 숨기지 못한다. 프로바이더 규칙은 명령 부분마다 걸되 출력 명령의 인자·검색어·커밋 메시지는 보지 않고, 권한 우회 옵션은 에이전트 CLI를 실행할 때만 본다. 경로를 계산하지 못하는 명령은 막지 않는다. 권한 우회 옵션은 사람이 `o yolo --bypass on`(설정 → 에이전트 → 권한 우회 옵션 허용)으로 열면 훅이 막지 않는다(ADR-0053). 훅이나 gh 확인이 실패하면 막는다. `o`가 PATH에 없거나 훅이 오류로 끝나도 막는다: Claude는 `"onFailure": "block"`(Claude Code 2.1.295 이상, 시간 초과도 막음), Codex는 `o hook \|\| exit 2`(Codex는 시간 초과를 통과시킨다) |
 | git 훅 (`.githooks/` → `o scan`, `npm install` 시 자동 설정) | 같은 코드 규칙으로 커밋 검사, 보호 브랜치 커밋·push |
 | CI (`.github/workflows/guard.yml`, `branch-flow.yml`, `merge-guard.yml`) | 전체 파일 정책 검사 + 테스트 + 타입 검사(Linux·Windows), PR 방향 검사, 대표 외 test_1_hotfix·main_hotfix·main 병합 경보 (읽기 전용 토큰) |
 | O CLI (`crates/o-core/src/policy.rs`) | 카드에 실행 파일·인자·환경변수·계정 지정, 허용 외 프로바이더, 한도에 걸린 서비스 재사용(다른 계정 포함), 동시 실행 상한 초과(카드 시작 직전에도 확인, ADR-0045), O 상태 폴더·홈 폴더를 품는 작업 폴더와 상태 폴더 옆의 O 폴더(`project_O-agents`·`-lead`·`-term`·`-worktrees`) 안의 작업 폴더, 정책 위반 내용의 팀 메시지, 카드의 총괄·다른 실행 사칭 (ADR-0002), 오늘 사용 예산을 다 쓴 서비스(`daily-budget`, 하루 사용 예산이 켜져 있을 때만 — 기본 켜짐, `o budget --on\|--off`. 카드 시작 직전에도 확인 — ADR-0004, ADR-0013), 현재 설계 대화에서 분배하지 않은 실행으로의 총괄 후속 지시(ADR-0022) |

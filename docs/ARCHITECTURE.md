@@ -33,10 +33,10 @@
 |---|---|---|
 | `run/` | `plan` `events` `runner` (`runner/card`, 실행기 테스트) `store` `leases` `index` `snapshot` `team` `team_command` `msg_relay` | 계획 형식, 정규화 이벤트(`events.jsonl` 계약), 병렬 실행기와 카드 실행·자원 예약, 상태 폴더, 자원 예약 기록과 복구(`store::…`로 부른다), SQLite 색인 `o.db`, 화면용 스냅샷, 팀 대화, `o msg`의 동작(`team_command`)과 Codex 카드의 우편함 중계(`msg_relay` — 샌드박스 안의 `o msg`가 쓴 요청을 카드 실행기가 그 카드 이름으로 실행, ADR-0043) |
 | `policy.rs` | | 계획·팀 메시지 허용 여부와 `LIMITS`. 공용 경계라 맨 위에 둔다 |
-| `providers/` | `mod.rs` `claude.rs` `codex.rs` `codex_app_server.rs` `codex_sandbox.rs` `agy.rs` `opencode.rs` `devin.rs` `stream.rs` | `Provider` 트레이트와 등록부 `providers::get`. CLI마다 실행 인자·권한, 스트림 해석, 설치·로그인, 깨끗한 프로필(지원 여부 `profile_unsupported`, 카드 전에 필요한 설정·점검 `profile_not_ready` — Codex Windows 샌드박스는 `codex_sandbox`의 점검 기록(app-server 설정 + 실제 명령 한 번, Codex 버전·config 해시가 맞을 때만 준비됨), ADR-0040 개정 1), 사용량 조회. YOLO가 아닌 Codex 총괄은 `codex app-server`(읽기 전용 샌드박스, 승인 `on-request`를 사람에게, 훅 끔, ADR-0023 개정, app-server가 없는 CLI는 읽기 전용 `codex exec`), 카드와 YOLO 총괄은 `codex exec` |
-| `agents/` | `mod.rs` `clean.rs` `billing.rs` `agy.rs` | CLI 설치·로그인과 테스트 프로필, API 과금 검사, Antigravity 작업 에이전트 동의와 붙여넣기 설정(ADR-0042) |
+| `providers/` | `mod.rs` `claude.rs` `codex.rs` `codex_app_server.rs` `agy.rs` `opencode.rs` `devin.rs` `stream.rs` | `Provider` 트레이트와 등록부 `providers::get`. CLI마다 실행 인자·권한, 스트림 해석, 설치·로그인, 사용량 조회. 모든 CLI는 사람의 평소 설정으로 돈다(ADR-0052). YOLO가 아닌 Codex 총괄은 `codex app-server`(읽기 전용 샌드박스, 승인 `on-request`를 사람에게, 훅 끔, ADR-0023 개정, app-server가 없는 CLI는 읽기 전용 `codex exec`), 카드와 YOLO 총괄은 `codex exec` |
+| `agents/` | `mod.rs` `billing.rs` `agy.rs` | CLI 설치·로그인 상태, API 과금 검사, Antigravity 작업 에이전트 동의와 붙여넣기 설정(ADR-0042) |
 | `term/` | `mod.rs` | 호스트 세션·PTY 출력·입력·붙여넣기 승인·종료와 총괄 계획 감시. `o term`과 Tauri `term_*`가 공유한다(ADR-0042) |
-| `usage/` | `mod.rs` `probe.rs` `budget.rs` `thread_total.rs` | 구독 창 형식, `usage.json` 조회·저장(실행이 쓰는 프로필로 조회), 하루 사용 예산(ADR-0004), Codex `exec` 스레드 누적에서 턴이 쓴 토큰만 세기(개정 2) |
+| `usage/` | `mod.rs` `probe.rs` `budget.rs` `thread_total.rs` | 구독 창 형식, `usage.json` 조회·저장(평소 설정의 로그인으로 조회), 하루 사용 예산(ADR-0004), Codex `exec` 스레드 누적에서 턴이 쓴 토큰만 세기(개정 2) |
 | `context/` | `mod.rs` `tokens.rs` | 세션 공유 컨텍스트 검색·주입과 토큰 보고(ADR-0005) |
 | `lead/` | `mod.rs` `event.rs` `turn.rs` `answer.rs` `worker_reply.rs` `dispatch.rs` `view.rs` `tabs.rs` `prompt.rs` `files.rs` `approvals.rs` `steps.rs` `overall.rs` `recovery.rs` `log_page.rs` | 총괄 탭(`tabs`, ADR-0034): `leads/open.json`에 프로젝트별 최대 4개 열린 대화와 writer 하나, `current.json`에 선택한 탭, `leads/<id>/events.jsonl`에 대화 기록. writer 외의 탭은 읽기 전용이며 서로 다른 탭은 동시에 답할 수 있다. 전체 총괄(`overall`, ADR-0032)은 프로젝트 루트의 읽기 전용 탭들로, 열린 대화 수·현재 탭 현황을 요약하고 `o-forward` 전달 시작 시 정한 열린 목적지를 유지한다. 전체 총괄의 `o-forward`는 제안(`lead.forward-plan`)으로 저장되어 사람의 `o lead forward`(`send_on`)로만 넘어가며, 넘긴 요청의 계획은 전체 총괄이 `o-review`로 검토해 승인하면 바로 실행하고 보완이면 최대 2번 다시 넘긴다(ADR-0036). 총괄 한 턴·세션 재개, `o-plan` 정책 검사·한 번만 실행, 첨부(O 상태 폴더 밖), 일반 모드 건별 승인(`approvals`, ADR-0008 개정 3)과 진행 단계(`steps`). 카드 질문은 실행기와 `recovery`가 분배한 열린 대화로 보내고, `log_page`는 열린 대화가 분배한 완료 실행의 원본 로그를 검증해 읽는다 |
 | `graph/` | `wiring` `query` `view` `grafly` `git` `deep` `settings` | Graph 탭(ADR-0033): grafly 인덱스(`.grafly/.graph/wiring.json`)를 읽어 호출 관계·변경 영향·파일 API·개요를 LLM 없이 계산, 3D 화면용 그래프와 빛나는 경로(`git status` + 영향 범위), `grafly build/check/ask` 호출, 사람이 고른 CLI·모델로 영역 이름·요약을 한 번에 만드는 Deep, 설정(`graph/settings.json`) |
@@ -45,9 +45,10 @@
 | `review.rs` | | `o review`: PR을 gh로 읽어 검토 카드 하나로 실행(ADR-0006) |
 | `sessions.rs` | | 이 PC의 Claude Code 세션을 실행처럼 읽기(읽기 전용) |
 | `projects.rs` | | 앱 왼쪽 목록의 프로젝트(ADR-0009): 프로젝트 루트(기본 `~/.project_o/project`)의 하위 폴더, 그 `test` 묶음, 등록한 폴더(`projects.json`). 등록은 `policy::check_project`와 같은 검사 |
+| `sweep.rs` | | `o sweep`(ADR-0054): 병합되고 쉰 워크트리·로컬 브랜치 미리 보기와 정리, 지우기 전 보관, 병합되지 않은 브랜치의 묶음 보관 |
 | `sys/` | `proc` `pty` `resolve` `js` `mirror` `agent_job` `win_launch` | 프로세스·Job Object·Windows ConPTY, 셸 없이 CLI 찾기, JS와 같은 시각·문자열 형식, 거울 동기화, 카드·총괄의 이름 있는 작업 개체와 그 안인지의 판정(`agent_job`, ADR-0043) |
 
-Devin 카드는 project_O 프로필 계획에서도 평소 프로필을 쓰고 안내한다. Antigravity 총괄은 사람이 쓰는 터미널이며, 기본 꺼짐인 작업 에이전트는 동의 후 터미널 카드로 실행한다. `o agy`로 설정하고 `o term`으로 세션을 다룬다(ADR-0042).
+Antigravity 총괄은 사람이 쓰는 터미널이며, 기본 꺼짐인 작업 에이전트는 동의 후 터미널 카드로 실행한다. `o agy`로 설정하고 `o term`으로 세션을 다룬다(ADR-0042).
 
 순수 모듈(`run::plan`, `run::events`, `run::snapshot`, `policy`, 각 프로바이더의 스트림 해석)은 파일·프로세스를 건드리지 않는다.
 
@@ -96,7 +97,7 @@ Devin 카드는 project_O 프로필 계획에서도 평소 프로필을 쓰고 �
 0. **총괄 채팅**(ADR-0008): 앱 입력창의 글과 첨부가 `o lead send`(Tauri `lead_send`)로 가면 `lead`가 그 프로젝트의 스레드에 남기고, 등록부의 `Provider::lead` 인자로 총괄 CLI를 한 턴 띄운다(세션 재개, 인증 환경은 ADR-0035). 읽기 외의 동작은 `lead::approvals`가 가드 검사 뒤 승인 카드(`thread.approvals`)로 사람에게 묻고, `o lead decide`(Tauri `lead_decide`)의 답만 받는다. 스트림의 도구 호출은 `lead::steps`가 `lead.step`으로 남긴다(개정 3). 답의 `o-plan` 블록은 프로젝트를 고정해 2단계와 같은 검사를 받고 `lead.plan`으로 저장된다. 사람이 계획 카드의 "실행"을 누르면 `o lead dispatch`가 다시 검사해 3단계로 넘긴다.
 1. **계획**: 총괄(앱 총괄 채팅, 또는 `skills/o`를 쓰는 터미널 에이전트)이 계획 JSON(프로젝트 하나, 카드 몇 장)을 만든다. 카드에는 데이터만 있다(`run::plan`).
 2. **정책**: `policy::check_plan`이 `run::store::policy_context`(오늘 카드 수·실행 중 카드·쿨다운·하루 예산)로 계획을 검사한다. 위반이 하나라도 있으면 아무것도 실행하지 않는다(종료 코드 2).
-3. **실행**: 통과하면 `runs/<runId>/`를 만들고 `o _run`을 백그라운드로 띄운다. `run::runner`는 카드마다 시작 직전에 상한·예산을 다시 확인하고, `context::prepare`로 관련 컨텍스트 절을 만든 뒤 `providers::launch_spec_with`의 인자로 공식 CLI를 셸 없이 띄운다(`--profile project-o`·`--clean`이면 `agents::clean` 환경, ADR-0013). Windows에서는 Job Object로 묶는다.
+3. **실행**: 통과하면 `runs/<runId>/`를 만들고 `o _run`을 백그라운드로 띄운다. `run::runner`는 카드마다 시작 직전에 상한·예산을 다시 확인하고, `context::prepare`로 관련 컨텍스트 절을 만든 뒤 `providers::launch_spec_with`의 인자로 공식 CLI를 셸 없이 사람의 평소 설정과 O가 물려받은 환경으로 띄운다(ADR-0052). Windows에서는 Job Object로 묶는다.
 4. **이벤트**: CLI 표준 출력 한 줄마다 `providers::StreamReader`가 그 CLI의 해석기로 `StreamSignal`을 만들고, 실행기가 이를 `OEvent`로 바꿔 `events.jsonl`에 덧붙인다. 팀 대화(`o msg`)도 같은 파일에 정책 검사를 거쳐 들어간다.
 5. **색인**: `run::index`가 `events.jsonl`을 `o.db`에 증분으로 넣고, `context`가 같은 DB에 검색 표를 유지한다. `events.jsonl`이 원본이며 색인은 언제든 다시 만들 수 있다.
 6. **앱**: `o runs --json`(개발 서버 `/api/runs`)이나 Tauri `runs`가 실행별 이벤트를 주면 `data/useLiveRuns.ts`가 2초마다 읽고, `src/core/snapshot.ts`로 접어 화면이 그린다. 왼쪽 목록은 `o projects --json`(Tauri `projects_list`)의 프로젝트만 보이고, 실행·세션·총괄 대화는 그 폴더 안일 때 붙는다(`data/projects.ts`, ADR-0009). `o status`는 같은 접기를 Rust `run::snapshot`으로 한다.
@@ -107,16 +108,16 @@ Devin 카드는 project_O 프로필 계획에서도 평소 프로필을 쓰고 �
 
 ### (a) 에이전트 CLI 프로바이더
 
-1. `crates/o-core/src/providers/<cli>.rs`를 만들고 `Provider`를 구현한다: `launch`(권한 확인을 끄는 옵션 금지, 허용 명령은 `o msg`·`o context`만), 인증 환경변수 목록(깨끗한 프로필과 과금 경고에 사용, ADR-0035), `tool_note`, 카드 안 서브에이전트를 쓸 수 있으면 `subagent_tool`(ADR-0037), `searches_context`, `stream_reader`, `official`, `login_args`·`status_args`·`read_login`, `clean_env`·`prepare_profile`·`inspect_profile`, 필요하면 `usage_windows`와 프로필에서 카드 전에 마칠 설정·점검이 있을 때 `profile_not_ready`(ADR-0040 개정 1).
+1. `crates/o-core/src/providers/<cli>.rs`를 만들고 `Provider`를 구현한다: `launch`(권한 확인을 끄는 옵션 금지, 허용 명령은 `o msg`·`o context`만), 인증 환경변수 목록(과금 경고에 사용, ADR-0035), `tool_note`, 카드 안 서브에이전트를 쓸 수 있으면 `subagent_tool`(ADR-0037), `searches_context`, `stream_reader`, `official`, `login_args`·`status_args`·`read_login`, 필요하면 `usage_windows`.
 2. 등록: `run/plan.rs`의 `ProviderId`에 변형을 더하고(`ALL`·`as_str` 포함) `providers/mod.rs`의 `get`에 한 줄을 더한다. 컴파일러가 빠진 `match`를 알려 준다.
 3. `policy.rs`의 `max_active_per_provider`와 화면 사본 `src/core/limits.ts`는 공용 경계다. ADR과 두 사람 승인 뒤에 바꾼다(`tests/limits.test.ts`가 둘을 비교한다).
 4. 화면: `src/core/plan.ts`의 `PROVIDERS`, `platform/backend/types.ts`의 `AgentId`에 id를 더하면 TypeScript가 `PROVIDER_NAME`·`Avatar` 등 빠진 표를 알려 준다.
-5. 테스트: `crates/o-core/tests/providers.rs`에 정확한 실행 인자와 스트림 해석 사례를, `clean.rs`에 프로필 검사를 더한다.
+5. 테스트: `crates/o-core/tests/providers.rs`에 정확한 실행 인자와 스트림 해석 사례를 더한다.
 
 **총괄을 맡을 수 있는 CLI로 만들기**(ADR-0008): 헤드리스로 읽기 전용 실행과 세션 재개를 모두 보장할 수 있을 때만 한다.
 
 1. `Provider::lead_efforts`에 그 CLI가 받는 노력 수준을, `Provider::lead`에 `LeadTurn`(프로젝트·프롬프트·재개할 세션·모델·노력·첨부 폴더·이미지)으로 만든 실행 인자를 둔다. 쓰기·셸 도구와 권한 확인을 끄는 옵션은 넣지 않는다. 모드 이름이 아니라 CLI가 강제하는 장치(도구 목록, 샌드박스, 거부 규칙)로 읽기 전용을 만들고, 홈 폴더 밖 임시 폴더에서 고치기·셸 요청이 막히는지 실제로 확인한다(ADR-0008 개정 1). 스트림은 카드와 같은 `stream_reader`로 읽으므로 세션 id(`StreamSignal::Session`)와 최종 답을 내야 한다.
-2. 그 CLI의 인증 환경변수를 깨끗한 프로필과 과금 경고에 반영한다(ADR-0035).
+2. 그 CLI의 인증 환경변수를 과금 경고에 반영한다(ADR-0035).
 3. `Provider::lead_models`에 그 CLI의 공식 모델 목록(목록 명령은 `providers::list_command`로, 없으면 문서화된 별칭)을 둔다.
 4. 화면 사본 `src/core/lead.ts`의 `LEAD_EFFORTS`·`LEAD_NAME`에 같은 값을 더한다(`tests/lead.test.ts`가 Rust와 비교한다).
 5. 테스트: `providers.rs`에 첫 턴·재개 인자와 "쓰기·우회 없음" 사례(`lead_launches_never_write_and_never_turn_approvals_off`가 모든 프로바이더를 돈다), 모델 목록 해석 사례.
@@ -146,11 +147,11 @@ Devin 카드는 project_O 프로필 계획에서도 평소 프로필을 쓰고 �
 
 지금의 확장 지점은 모두 **컴파일 시점**이다: 프로바이더 등록부(`providers::get`), `o` 명령 표(`COMMANDS`), Tauri `handler()`, 화면의 패널 보기·작업 탭 하위 보기·설정 항목 목록, `Backend` 구현 셋. 모두 일반 배열·`match`이고 실행 중에 코드를 불러오는 장치는 없다.
 
-제3자 플러그인을 실행 중에 불러오는 기능은 두지 않는다. 카드 권한(`o msg`·`o context`만), 깨끗한 환경 허용 목록, 셸 없는 실행, 인증 파일 비접근 같은 보안 경계를 플러그인이 우회할 수 있기 때문이다. 필요해지면 권한 모델(서명·격리·허용 API)을 먼저 정하는 별도 ADR로 다룬다.
+제3자 플러그인을 실행 중에 불러오는 기능은 두지 않는다. 카드 권한(`o msg`·`o context`만), 셸 없는 실행, 인증 파일 비접근 같은 보안 경계를 플러그인이 우회할 수 있기 때문이다. 필요해지면 권한 모델(서명·격리·허용 API)을 먼저 정하는 별도 ADR로 다룬다.
 
 ## 바꿀 때 지키는 것
 
-- 프로바이더 보안 동작(허용 도구 `Bash(o msg *)`·`Bash(o context *)`, Codex `--add-dir`(카드 우편함만), agy의 인자 없는 터미널 카드, 깨끗한 환경 허용 목록, 권한 우회 옵션 없음)은 `crates/o-core/tests/{providers,clean,agents,runner}.rs`가 고정한다. 총괄의 읽기 전용 실행·한 번만 실행·첨부 규칙·인증 환경 전달는 `crates/o-core/tests/{providers,lead}.rs`가, 일반 모드 승인(허용·거부·시간 초과·중지·가드 거부·자기 승인 차단·Codex 응답 매핑)과 YOLO 불변은 `lead/approvals.rs`·`tests/lead_approvals.rs`·`providers.rs`(`yolo_leads_ignore_the_approver`)·`o-cli/tests/agent_boundary.rs`가 고정한다.
+- 프로바이더 보안 동작(허용 도구 `Bash(o msg *)`·`Bash(o context *)`, Codex `--add-dir`(카드 우편함만), agy의 인자 없는 터미널 카드, 권한 우회 옵션 없음)은 `crates/o-core/tests/{providers,agents,runner}.rs`가 고정한다. 총괄의 읽기 전용 실행·한 번만 실행·첨부 규칙·인증 환경 전달는 `crates/o-core/tests/{providers,lead}.rs`가, 일반 모드 승인(허용·거부·시간 초과·중지·가드 거부·자기 승인 차단·Codex 응답 매핑)과 YOLO 불변은 `lead/approvals.rs`·`tests/lead_approvals.rs`·`providers.rs`(`yolo_leads_ignore_the_approver`)·`o-cli/tests/agent_boundary.rs`가 고정한다.
 - `policy.rs`의 `LIMITS`, `crates/o-guard/src/rules.rs`의 규칙·허용 경로는 공용 경계다(ADR + 두 사람 승인).
 - `events.jsonl`의 이벤트 형식은 화면 계약이다(`src/core/events.ts`). 새 이벤트는 모르는 화면이 무시할 수 있게 더한다.
 - `o help`·명령 출력·종료 코드는 총괄 에이전트와 개발 서버가 읽는다. 구조를 바꿔도 그대로 둔다.

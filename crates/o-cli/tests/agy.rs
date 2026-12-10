@@ -24,7 +24,7 @@ fn consent_and_agent_boundary() {
 }
 
 #[test]
-fn plan_check_json_reports_devin_profile_notice() {
+fn plan_check_json_passes_devin_without_a_profile_notice() {
     let base = std::env::temp_dir().join(format!("o-agy-plan-{}", std::process::id()));
     let project = base.join("project");
     std::fs::create_dir_all(&project).unwrap();
@@ -34,5 +34,6 @@ fn plan_check_json_reports_devin_profile_notice() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(value["ok"], true);
-    assert!(value["notices"][0].as_str().unwrap().contains("Devin은 평소 프로필"));
+    // ADR-0052: every card uses the person's own setup, so Devin no longer gets a profile notice.
+    assert!(value["notices"].as_array().is_none_or(|n| n.iter().all(|n| !n.as_str().unwrap_or_default().contains("평소 프로필"))));
 }

@@ -58,7 +58,7 @@ fn plan(base: &Path, project: &Path, cards: serde_json::Value) -> PathBuf {
 fn dispatch(base: &Path, plan: &Path, bin: &Path) -> Command {
     let path = std::env::join_paths(std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_o"));
-    command.arg("dispatch").arg(plan).args(["--profile", "own", "--no-context", "--mode", "normal"])
+    command.arg("dispatch").arg(plan).args(["--no-context", "--mode", "normal"])
         .env("LOCALAPPDATA", base.join("local")).env("PATH", path)
         .env_remove("O_AGENT_ROLE").env_remove("O_CARD_ID").creation_flags(NO_WINDOW);
     command
@@ -125,7 +125,7 @@ fn card_uses_cli_handle_owner_and_rejects_wrong_helper() {
             launch.handle_owner_executable = Some(if valid { env!("CARGO_BIN_EXE_o").into() } else { fake_marker.with_file_name("missing-helper.exe") });
             Ok(launch)
         });
-        let status = run_plan(&home, "run", &plan, None, spawner).unwrap();
+        let status = run_plan(&home, "run", &plan, spawner).unwrap();
         assert_eq!(status, if valid { CardStatus::Done } else { CardStatus::Failed });
         assert_eq!(marker.exists(), valid);
         assert!(!resource_held(&home, "run", "card").unwrap());

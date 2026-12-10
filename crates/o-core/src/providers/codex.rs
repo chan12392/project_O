@@ -14,10 +14,9 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
-use super::codex_sandbox;
 use super::stream::{error_text, limit_from_text, num, short, short_value};
 use super::{list_command, opt, strings, LaunchSpec, LeadTurn, ModelChoice, Official, Provider, ReadLine, TeamChannel};
-use crate::agents::clean::{self, LoginState};
+use crate::agents::LoginState;
 use crate::agents::catalog::connection;
 use crate::run::events::StreamSignal;
 use crate::run::plan::{Card, Plan, ProviderId};
@@ -181,7 +180,7 @@ impl Provider for Codex {
         let said = format!("{stdout}\n{stderr}");
         let state = |logged_in: bool, detail: &str| Some(LoginState { logged_in: Some(logged_in), detail: detail.to_string() });
         if said.contains("Not logged in") {
-            return state(false, "로그인 안 됨 — o agents login codex");
+            return state(false, "로그인 안 됨 — o agents open-login codex");
         }
         if success && said.contains("Logged in") {
             return state(true, "로그인됨");
@@ -189,59 +188,8 @@ impl Provider for Codex {
         None
     }
 
-    fn clean_env(&self, home: &Path) -> (&'static str, String) {
-        ("CODEX_HOME", home.join(".codex").to_string_lossy().into_owned())
-    }
-
-    /// On Windows the sandbox grants each CODEX_HOME's own identity write access to TEMP before
-    /// the first command, and Windows applies that to everything already in the folder. On the
-    /// person's temp folder (95,000 entries on the PC where this was found) that never finished
-    /// inside a card's time, which is the hang recorded as openai/codex#50725: the profile ran
-    /// its first command in 11 seconds once TEMP was an empty folder. So the profile gets a temp
-    /// folder next to its home (ADR-0040 개정 2).
-    fn clean_temp(&self, home: &Path) -> Option<std::path::PathBuf> {
-        cfg!(windows).then(|| home.parent().unwrap_or(home).join("tmp"))
-    }
-
-    /// Codex needs its CODEX_HOME folder, and its temp folder, to exist.
-    fn prepare_profile(&self, home: &Path, _real_home: &Path) -> io::Result<()> {
-        if let Some(temp) = self.clean_temp(home) {
-            fs::create_dir_all(temp)?;
-        }
-        fs::create_dir_all(home.join(".codex"))
-    }
-
-    /// Without a Windows sandbox selection in the profile's config.toml, `-s workspace-write`
-    /// rejects every command and edit, and the card ends "done" having changed nothing (runs
-    /// 20261109-150039-4hg4, 20261109-123716-tent). With one, the first sandboxed command can
-    /// still hang (openai/codex#50725), so only a recorded check that ran a real command, for
-    /// this Codex version and this config, makes the profile ready (`codex_sandbox`, ADR-0040
-    /// 개정 1). YOLO cards run without the sandbox and are not refused.
-    fn profile_not_ready(&self, home: &Path) -> Option<String> {
-        if !cfg!(windows) {
-            return None;
-        }
-        codex_sandbox::not_ready(home, codex_sandbox::installed_version)
-    }
-
-    fn inspect_profile(&self, home: &Path, flag: &mut dyn FnMut(bool, String)) {
-        let dir = home.join(".codex");
-        let config = fs::read_to_string(dir.join("config.toml")).unwrap_or_default();
-        flag(HOOK_OR_MCP.is_match(&config), "config.toml에 hooks 또는 mcp_servers가 있음".into());
-        if let Some(why) = self.profile_not_ready(home) {
-            flag(true, why);
-        }
-        for name in ["hooks.json", "AGENTS.md", "AGENTS.override.md"] {
-            flag(dir.join(name).exists(), format!("{}가 있음", dir.join(name).to_string_lossy()));
-        }
-        let skills: Vec<String> = fs::read_dir(dir.join("skills"))
-            .map(|entries| entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != ".system").collect())
-            .unwrap_or_default();
-        flag(!skills.is_empty(), format!("skills에 내장(.system) 밖 스킬이 있음: {}", skills.join(", ")));
-    }
-
-    fn usage_windows(&self, profile_root: Option<&Path>) -> Option<Result<Vec<UsageWindow>, String>> {
-        Some(app_server_windows(profile_root))
+    fn usage_windows(&self) -> Option<Result<Vec<UsageWindow>, String>> {
+        Some(app_server_windows())
     }
 }
 
@@ -329,27 +277,10 @@ pub fn supports_app_server(mut command: Command) -> bool {
     supported
 }
 
-static HOOK_OR_MCP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*(?:\[\[?\s*)?(?:mcp_servers|hooks)\b").unwrap());
-
-/// Why a Codex card cannot work on the project_O profile yet when config.toml names no sandbox.
-pub use super::codex_sandbox::SANDBOX_NOT_SET;
-
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The usage probe's command. With `profile_root` it runs as the project_O profile's Codex
-/// (its CODEX_HOME and clean environment), so the windows are those of the login that profile's
-/// cards spend; a profile nobody set up is not made here, only reported.
-fn usage_command(profile_root: Option<&Path>) -> Result<Command, String> {
-    let profile = match profile_root {
-        Some(root) => {
-            let home = clean::profile_home(root, ProviderId::Codex);
-            if !home.join(".codex").is_dir() {
-                return Err(clean::login_needed(ProviderId::Codex));
-            }
-            Some(home)
-        }
-        None => None,
-    };
+/// The usage probe's command: the person's own Codex login and setup.
+fn usage_command() -> Result<Command, String> {
     let cli = resolve_cli("codex").ok_or("codex CLI를 찾지 못했습니다")?;
     let mut command = Command::new(&cli.command);
     command
@@ -358,16 +289,12 @@ fn usage_command(profile_root: Option<&Path>) -> Result<Command, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if let Some(home) = profile {
-        let parent = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
-        command.env_clear().envs(clean::clean_env_from(parent, &home, ProviderId::Codex));
-    }
     Ok(command)
 }
 
 /// A short-lived, read-only app-server answers account/rateLimits/read (no model turn).
-fn app_server_windows(profile_root: Option<&Path>) -> Result<Vec<UsageWindow>, String> {
-    let mut command = usage_command(profile_root)?;
+fn app_server_windows() -> Result<Vec<UsageWindow>, String> {
+    let mut command = usage_command()?;
     let mut probe = Contained::spawn(&mut command).map_err(|e| e.to_string())?;
     let mut stdin = probe.child.stdin.take().ok_or("codex app-server stdin")?;
     let stdout = probe.child.stdout.take().ok_or("codex app-server stdout")?;
@@ -627,14 +554,6 @@ pub fn unwrap_shell(command: &str) -> String {
 #[cfg(test)]
 mod default_model_version_tests {
     use super::supports_ephemeral_version;
-
-    #[test]
-    fn the_usage_probe_of_a_profile_nobody_set_up_is_refused_not_made() {
-        let root = std::env::temp_dir().join(format!("o-codex-usage-{}", std::process::id()));
-        let error = super::usage_command(Some(&root)).unwrap_err();
-        assert!(error.contains("로그인 필요(codex)"), "{error}");
-        assert!(!root.exists());
-    }
 
     #[test]
     fn only_known_or_newer_release_versions_enable_the_probe() {

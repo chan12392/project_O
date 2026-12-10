@@ -1,13 +1,11 @@
 //! OpenCode v2 (anomalyco, open source; ADR-0015): `opencode run --format json --standalone`,
 //! the prompt on stdin. It never joins the background service (`--standalone`), so the
-//! profile and environment O chose are the ones that run the card.
+//! environment O started it with is the one that runs the card.
 //!
 //! Permissions live in OpenCode's config, not in `run` flags (`opencode run --help` has no
-//! settings option), so the clean profile's `opencode.json` is what keeps a card at
-//! "edits in the project, no other approval": every action is denied first, then reading,
-//! searching and editing are allowed, and the shell only for `o msg …` and `o context …`
-//! (OpenCode applies the last matching rule). `--auto` (approve everything not denied) is
-//! the YOLO flag and is never part of a card's launch here.
+//! settings option): a card follows the person's own OpenCode permission rules (ADR-0052; the
+//! project_O profile's deny-first `opencode.json` is gone). `--auto` (approve everything not
+//! denied) is the YOLO flag and is never part of a card's launch with YOLO off.
 //!
 //! OpenCode uses its own configured providers (OpenCode Console/Go, OpenRouter, a person's
 //! own API keys). A Claude subscription must not be connected to it (Anthropic does not
@@ -21,30 +19,25 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 use super::stream::{error_text, is_limit_text, num, short, tool_summary};
 use super::{strings, LaunchSpec, ModelChoice, Official, Provider, ReadLine, TeamChannel, TEAM_COMMAND};
-use crate::agents::clean::{has_content, is_blank, read_json, LoginState};
-use crate::agents::clean;
+use crate::agents::LoginState;
 use crate::agents::catalog::connection;
 use crate::context::CONTEXT_COMMAND;
 use crate::run::events::StreamSignal;
-use crate::run::plan::{Card, Plan, ProviderId};
-use crate::run::store::to_pretty;
+use crate::run::plan::{Card, Plan};
 use crate::sys::{proc, resolve::resolve_cli};
 
 pub struct OpenCode;
 
 /// `run --session` can create a missing id, so require the official list to contain it first.
-pub fn check_session(root: Option<&Path>, cwd: &Path, session: &str) -> Result<(), String> {
+pub fn check_session(cwd: &Path, session: &str) -> Result<(), String> {
     crate::sys::resolve::ensure_paths();
     let cli = resolve_cli("opencode").ok_or("OpenCode CLI를 찾지 못했습니다")?;
     let mut command = Command::new(cli.command);
     command.args(cli.prefix).args(["session", "list", "--format", "json", "--max-count", "10000", STANDALONE]).current_dir(cwd);
-    if let Some(root) = root {
-        command.env_clear().envs(clean::environment(root, ProviderId::OpenCode).map_err(|e| e.to_string())?);
-    }
     let (status, output, _) = proc::capture(&mut command, Duration::from_secs(30)).map_err(|_| "OpenCode 세션 목록을 확인하지 못했습니다")?;
     if !status.success() || !session_in_list(&output, cwd, session) { return Err("기존 OpenCode 세션을 확인하지 못해 새 세션을 만들지 않았습니다".into()); }
     Ok(())
@@ -59,15 +52,11 @@ fn session_in_list(output: &str, cwd: &Path, session: &str) -> bool {
 }
 
 /// 공식 상태 명령의 연결 종류만 확인하며 출력은 저장하지 않는다.
-pub fn check_auth(root: Option<&Path>) -> Result<(), String> {
+pub fn check_auth() -> Result<(), String> {
     crate::sys::resolve::ensure_paths();
     let cli = resolve_cli("opencode").ok_or("OpenCode CLI를 찾지 못했습니다")?;
     let mut command = Command::new(cli.command);
     command.args(cli.prefix).args(["auth", "list", "--format", "json", STANDALONE]);
-    if let Some(root) = root {
-        command.env_clear().envs(crate::agents::clean::environment(root, ProviderId::OpenCode).map_err(|e| e.to_string())?);
-        command.current_dir(crate::agents::clean::profile_home(root, ProviderId::OpenCode));
-    }
     let (status, output, _) = proc::capture(&mut command, Duration::from_secs(30)).map_err(|_| "OpenCode 연결 상태를 확인하지 못했습니다")?;
     if !status.success() { return Err("OpenCode 연결 상태를 확인하지 못했습니다".into()); }
     check_auth_list(&output)
@@ -92,10 +81,6 @@ const STANDALONE: &str = "--standalone";
 /// The YOLO flag (`opencode run --help`: "Auto-approve permissions that are not explicitly denied").
 pub const YOLO: &[&str] = &["--auto"];
 
-/// Shell text that would chain, pipe or redirect after an allowed `o msg`/`o context` prefix.
-/// The allow rules match the whole command with `*`, so these deny rules come after them.
-const SHELL_JOINS: [&str; 9] = ["*&*", "*|*", "*;*", "*>*", "*<*", "*`*", "*$(*", "*\n*", "*\r*"];
-
 impl Provider for OpenCode {
     /// `run` with JSON events and a private server; the model as `provider/model`, the effort as
     /// its variant (`provider/model#high`, `opencode run --help`). OpenCode checks the variant;
@@ -115,7 +100,7 @@ impl Provider for OpenCode {
 
     fn tool_note(&self) -> Option<String> {
         Some(format!(
-            "셸 명령은 {TEAM_COMMAND}·{CONTEXT_COMMAND}만 허용됩니다(project_O 프로필 기준, 이어 붙이기·파이프·리디렉션 없이). 파일 읽기·쓰기 도구를 우선 쓰세요."
+            "권한은 이 PC의 OpenCode 설정을 따릅니다. 셸 명령은 {TEAM_COMMAND}·{CONTEXT_COMMAND} 외에는 쓰지 말고(이어 붙이기·파이프·리디렉션 없이), 파일 읽기·쓰기 도구를 우선 쓰세요."
         ))
     }
 
@@ -165,45 +150,6 @@ impl Provider for OpenCode {
     fn read_login(&self, success: bool, stdout: &str, _stderr: &str) -> Option<LoginState> {
         read_auth_list(success, stdout)
     }
-
-    /// OpenCode follows HOME for every folder (config, data, state, cache); its config folder is
-    /// named as well so the one O writes is the one it reads.
-    fn clean_env(&self, home: &Path) -> (&'static str, String) {
-        ("XDG_CONFIG_HOME", home.join(".config").to_string_lossy().into_owned())
-    }
-
-    /// The profile's only file: O's permission rules, no plugin and no MCP server.
-    fn prepare_profile(&self, home: &Path, _real_home: &Path) -> io::Result<()> {
-        let dir = config_dir(home);
-        let file = dir.join("opencode.json");
-        if !file.exists() {
-            fs::create_dir_all(&dir)?;
-            fs::write(file, to_pretty(&profile_config())?)?;
-        }
-        Ok(())
-    }
-
-    fn inspect_profile(&self, home: &Path, flag: &mut dyn FnMut(bool, String)) {
-        let dir = config_dir(home);
-        for name in ["opencode.json", "opencode.jsonc"] {
-            let path = dir.join(name);
-            match read_json(&path) {
-                Some(Ok(config)) => {
-                    let shown = path.to_string_lossy();
-                    for key in ["plugins", "plugin", "mcp", "agents", "agent"] {
-                        flag(config.get(key).is_some_and(|v| !is_blank(v)), format!("{shown}에 {key}가 있음"));
-                    }
-                    flag(allows_everything(&config), format!("{shown}에 모든 동작을 허용하는 규칙이 있음"));
-                }
-                Some(Err(error)) => flag(true, error),
-                None => {}
-            }
-        }
-        flag(dir.join("AGENTS.md").exists(), format!("전역 지시 파일이 있음: {}", dir.join("AGENTS.md").to_string_lossy()));
-        for name in ["plugins", "plugin", "skills", "agents", "agent", "commands", "command"] {
-            flag(has_content(&dir.join(name)), format!("{} 폴더에 내용이 있음", dir.join(name).to_string_lossy()));
-        }
-    }
 }
 
 /// Project config OpenCode loads on its own: `opencode.json(c)` and `.opencode/` (its config and
@@ -236,33 +182,6 @@ pub fn project_config_refusal(found: &Path) -> String {
     )
 }
 
-fn config_dir(home: &Path) -> std::path::PathBuf {
-    home.join(".config").join("opencode")
-}
-
-/// The clean profile's `opencode.json`: deny everything, then allow reading, searching and
-/// editing, and the shell only for the team and context commands with nothing joined to them.
-pub fn profile_config() -> Value {
-    let rule = |action: &str, resource: &str, effect: &str| json!({ "action": action, "resource": resource, "effect": effect });
-    let mut rules = vec![rule("*", "*", "deny")];
-    rules.extend(["read", "glob", "grep", "edit"].map(|action| rule(action, "*", "allow")));
-    rules.push(rule("shell", &format!("{TEAM_COMMAND} *"), "allow"));
-    rules.push(rule("shell", &format!("{CONTEXT_COMMAND} *"), "allow"));
-    rules.extend(SHELL_JOINS.map(|join| rule("shell", join, "deny")));
-    json!({ "$schema": "https://opencode.ai/config.json", "permissions": rules, "plugins": [] })
-}
-
-/// A rule allowing every action on every resource (this PC's own OpenCode config has one).
-fn allows_everything(config: &Value) -> bool {
-    let rules = config.get("permissions").and_then(Value::as_array);
-    rules.is_some_and(|rules| {
-        rules.iter().any(|r| {
-            let text = |k: &str| r.get(k).and_then(Value::as_str);
-            text("action") == Some("*") && text("resource").is_none_or(|v| v == "*") && text("effect") == Some("allow")
-        })
-    })
-}
-
 /// `opencode auth list --format json`: integrations, each with its saved connections. Only the
 /// count is kept (names and labels can name the account). A Claude sign-in connected to OpenCode
 /// is named in the detail: Anthropic does not allow it in third-party apps.
@@ -279,7 +198,7 @@ pub fn read_auth_list(success: bool, stdout: &str) -> Option<LoginState> {
         (id.contains("anthropic") || id.contains("claude")) && connections(entry) > 0
     });
     let detail = match (count, claude) {
-        (0, _) => "로그인 안 됨 — o agents login opencode".to_string(),
+        (0, _) => "로그인 안 됨 — o agents open-login opencode".to_string(),
         (n, false) => format!("로그인됨 (OpenCode 연결 {n}개)"),
         (n, true) => format!("로그인됨 (OpenCode 연결 {n}개) — 주의: Anthropic(Claude) 연결이 있습니다. Claude 구독 로그인은 약관상 OpenCode에 쓰면 안 됩니다"),
     };
@@ -371,6 +290,7 @@ fn read_stream(session: &mut bool, answer: &mut String, data: &Map<String, Value
 mod session_tests {
     use super::*;
     use crate::scratch::Scratch;
+    use serde_json::json;
 
     #[test]
     fn only_an_existing_session_in_the_workspace_passes() {

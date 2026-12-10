@@ -3,31 +3,27 @@
 use super::*;
 
 /// A plan from the lead with its project forced to the thread's, and what the policy says
-/// of it now (`o dispatch`'s check: shape, providers, caps, cooldowns, today's budget, and
-/// the profile the lead ran on, which the app dispatches the plan with).
-pub fn check_lead_plan(home: &Path, project: &str, mut plan: Value, mode: RunMode) -> (Value, Vec<Violation>, Vec<String>) {
+/// of it now (`o dispatch`'s check: shape, providers, caps, cooldowns, today's budget).
+pub fn check_lead_plan(home: &Path, project: &str, mut plan: Value) -> (Value, Vec<Violation>, Vec<String>) {
     if let Some(object) = plan.as_object_mut() {
         object.insert("project".into(), Value::String(project.to_string()));
     }
     let (violations, notices) = match policy_context(home, Utc::now()) {
-        Ok(ctx) => { let checked = crate::usage::fallback::check_plan(home, &plan, &ctx, mode); (checked.violations, checked.notices) },
+        Ok(ctx) => { let checked = crate::usage::fallback::check_plan(home, &plan, &ctx); (checked.violations, checked.notices) },
         Err(error) => (vec![Violation { rule: "policy-context".into(), message: error.to_string(), card_id: None }], Vec::new()),
     };
     (plan, violations, notices)
 }
 
-pub(super) fn check_generated_plan(home: &Path, project: &str, plan: Value, mode: RunMode) -> (Value, Vec<Violation>, Vec<String>) {
-    let (plan, mut violations, notices) = check_lead_plan(home, project, plan, mode);
+pub(super) fn check_generated_plan(home: &Path, project: &str, plan: Value) -> (Value, Vec<Violation>, Vec<String>) {
+    let (plan, mut violations, notices) = check_lead_plan(home, project, plan);
     for card in plan["cards"].as_array().into_iter().flatten() {
         let Some(provider) = card["provider"].as_str().and_then(ProviderId::parse) else { continue };
         if providers::get(provider).terminal_card() { continue; }
         let model = card["model"].as_str().filter(|s| !s.is_empty());
         let effort = card["effort"].as_str().filter(|s| !s.is_empty());
         let error = if model.is_none() || effort.is_none() { Some("새 총괄 계획의 헤드리스 카드는 model과 effort를 명시해야 합니다".into()) }
-            else {
-                let root = clean::default_root();
-                providers::models::cached(home, provider, mode.profile.is_clean().then_some(root.as_path()), Path::new(project)).and_then(|c| providers::models::validate(&c, model.unwrap(), effort).err())
-            };
+            else { providers::models::cached(home, provider, Path::new(project)).and_then(|c| providers::models::validate(&c, model.unwrap(), effort).err()) };
         if let Some(message) = error { violations.push(Violation { rule: "model-selection".into(), message, card_id: card["id"].as_str().map(str::to_owned) }); }
     }
     (plan, violations, notices)
@@ -41,15 +37,14 @@ fn generated_headless_plans_require_explicit_choices_but_legacy_and_terminal_pla
     fs::create_dir_all(&project).unwrap();
     let home = dir.join("state");
     let project = project.to_string_lossy();
-    let mode = RunMode::of(Profile::Own);
     let mut plan = serde_json::json!({"title":"fixture","cards":[{"id":"a","provider":"claude","task":"inspect"}]});
-    assert!(check_generated_plan(&home, &project, plan.clone(), mode).1.iter().any(|v| v.rule == "model-selection"));
-    assert!(!check_lead_plan(&home, &project, plan.clone(), mode).1.iter().any(|v| v.rule == "model-selection"));
+    assert!(check_generated_plan(&home, &project, plan.clone()).1.iter().any(|v| v.rule == "model-selection"));
+    assert!(!check_lead_plan(&home, &project, plan.clone()).1.iter().any(|v| v.rule == "model-selection"));
     plan["cards"][0]["model"] = serde_json::json!("explicit-model");
     plan["cards"][0]["effort"] = serde_json::json!("medium");
-    assert!(!check_generated_plan(&home, &project, plan, mode).1.iter().any(|v| v.rule == "model-selection"));
+    assert!(!check_generated_plan(&home, &project, plan).1.iter().any(|v| v.rule == "model-selection"));
     let terminal = serde_json::json!({"title":"fixture","cards":[{"id":"a","provider":"agy","task":"inspect"}]});
-    assert!(!check_generated_plan(&home, &project, terminal, mode).1.iter().any(|v| v.rule == "model-selection"));
+    assert!(!check_generated_plan(&home, &project, terminal).1.iter().any(|v| v.rule == "model-selection"));
 }
 
 /// `<threadId>-p<n>` → the thread id.
@@ -77,14 +72,12 @@ pub struct Dispatched {
     pub run_id: String,
     pub events: String,
     pub cards: Vec<String>,
-    pub profile: Profile,
-    pub clean: bool,
     pub yolo: bool,
 }
 
 /// Dispatches a stored plan, or explicitly retries a failed run: checks it again like `o dispatch`, makes the run and
 /// hands its id to `start` (which launches `o _run <runId>` in the background).
-/// `mode` is the profile and context choice (ADR-0013), saved with the run like `o dispatch` does.
+/// `mode` is the context and YOLO choice (ADR-0013), saved with the run like `o dispatch` does.
 pub fn dispatch(home: &Path, plan_id: &str, mode: RunMode, expected: Option<&Value>, start: &StartRun<'_>) -> Result<Dispatched, DispatchError> {
     let _locks = lock_latest(home, plan_id)?;
     dispatch_locked(home, plan_id, mode, expected, start, true, false)
@@ -161,7 +154,7 @@ fn dispatch_locked(home: &Path, plan_id: &str, mode: RunMode, expected: Option<&
         return Err("계획의 프로젝트와 대화의 프로젝트가 다릅니다. 최신 설계를 다시 확인하세요".to_string().into());
     }
     let ctx = policy_context(home, now).map_err(|e| e.to_string())?;
-    let checked = crate::usage::fallback::check_plan(home, &plan, &ctx, mode);
+    let checked = crate::usage::fallback::check_plan(home, &plan, &ctx);
     let Some(plan) = checked.plan else {
         let _ = record_blocked(home, now, plan.get("title"), &checked.violations);
         return Err(DispatchError::Blocked(checked.violations));
@@ -204,7 +197,7 @@ fn dispatch_locked(home: &Path, plan_id: &str, mode: RunMode, expected: Option<&
         if previous_run.is_none() { let _ = fs::remove_file(&mark); } else { let _ = fs::remove_file(&retry_mark); }
         return Err(format!("실행기를 시작하지 못했습니다: {error}").into());
     }
-    let dispatched = LeadEvent::Dispatch { at: now_iso(), plan_id: plan_id.to_string(), run_id: run_id.clone(), clean: mode.clean(), profile: Some(mode.profile), yolo: mode.yolo };
+    let dispatched = LeadEvent::Dispatch { at: now_iso(), plan_id: plan_id.to_string(), run_id: run_id.clone(), clean: false, yolo: mode.yolo };
     append(home, thread_id, &dispatched).map_err(|e| e.to_string())?;
     if previous_run.is_some() { let _ = fs::remove_file(&retry_mark); }
     Ok(Dispatched {
@@ -212,8 +205,6 @@ fn dispatch_locked(home: &Path, plan_id: &str, mode: RunMode, expected: Option<&
         events: run_dir(home, &run_id).join("events.jsonl").to_string_lossy().into_owned(),
         run_id,
         cards: plan.cards.iter().map(|c| c.id.clone()).collect(),
-        profile: mode.profile,
-        clean: mode.clean(),
         yolo: mode.yolo,
     })
 }
@@ -253,7 +244,7 @@ fn send_with_auto(home: &Path, req: &SendRequest<'_>, spawner: &Spawner, start: 
     let scheduled_agy = scheduled && plan.get("cards").and_then(Value::as_array).is_some_and(|cards| cards.iter().any(|card| card.get("provider").and_then(Value::as_str) == Some("agy")));
     let wait = if scheduled_agy { Some("예약에서는 Antigravity를 실행할 수 없습니다".to_string()) }
         else { (!req.yolo && !scheduled).then(|| "YOLO 모드가 꺼져 있어 실행을 기다립니다".to_string()) };
-    let mode = RunMode { yolo: req.yolo, ..RunMode::of(Profile::of_clean(req.clean.is_some())) };
+    let mode = RunMode { yolo: req.yolo, ..RunMode::default() };
     added.extend(auto_dispatch(home, &plan_id, &plan, ok, mode, turn_started, wait, start, scheduled)?);
     Ok(added)
 }
@@ -262,7 +253,7 @@ fn send_with_auto(home: &Path, req: &SendRequest<'_>, spawner: &Spawner, start: 
 /// thread under the dispatch locks (so only while the plan is still that thread's latest word).
 /// `approve` then runs it there and then, like 실행, within the auto-run limits; a stop of the
 /// thread since `since` cancels it.
-pub(super) fn apply_review(home: &Path, review: &LeadEvent, profile: Profile, since: DateTime<Utc>, start: &StartRun<'_>) -> Result<Vec<LeadEvent>, String> {
+pub(super) fn apply_review(home: &Path, review: &LeadEvent, since: DateTime<Utc>, start: &StartRun<'_>) -> Result<Vec<LeadEvent>, String> {
     let LeadEvent::Review { plan_id, verdict, .. } = review else { return Err("검토 결과가 아닙니다".into()) };
     let thread = plan_thread(plan_id).ok_or("계획 id 형식이 아닙니다")?;
     let _locks = lock_latest(home, plan_id)?;
@@ -273,7 +264,7 @@ pub(super) fn apply_review(home: &Path, review: &LeadEvent, profile: Profile, si
         LeadEvent::Plan { plan_id: id, plan, ok, .. } if id == *plan_id => Some((plan, ok)),
         _ => None,
     }).ok_or("이 대화에 그런 계획이 없습니다")?;
-    let mode = RunMode { yolo: yolo::read_enabled(home), ..RunMode::of(profile) };
+    let mode = RunMode { yolo: yolo::read_enabled(home), ..RunMode::default() };
     added.extend(auto_dispatch(home, plan_id, &plan, ok, mode, since, None, start, false)?);
     Ok(added)
 }
@@ -288,7 +279,7 @@ fn auto_dispatch(home: &Path, plan_id: &str, plan: &Value, ok: bool, mode: RunMo
     let mut added = Vec::new();
     let events = read_thread(home, thread);
     let now = Utc::now();
-    let checked = policy_context(home, now).map_err(|e| e.to_string()).map(|ctx| crate::usage::fallback::check_plan(home, plan, &ctx, mode));
+    let checked = policy_context(home, now).map_err(|e| e.to_string()).map(|ctx| crate::usage::fallback::check_plan(home, plan, &ctx));
     let valid = checked.as_ref().ok().and_then(|result| result.plan.clone());
     let running: Vec<String> = events.iter().filter_map(|e| match e {
         LeadEvent::Dispatch { run_id, .. } | LeadEvent::Followup { run_id, .. } if store::run_is_live(home, run_id) => Some(run_id.clone()),

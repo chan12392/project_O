@@ -19,10 +19,8 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
-use crate::agents::clean;
 use crate::policy::LIMITS;
 use crate::projects;
-use crate::run::mode::Profile;
 use crate::run::runner::Spawner;
 use crate::run::snapshot::snapshot;
 use crate::run::store;
@@ -201,7 +199,7 @@ pub fn send_on(home: &Path, proposal_id: &str, start: &dyn Fn(&str, usize) -> io
         if !super::is_open(home, &project, thread_id) || latest != Some(proposal_id) {
             return Err("제안이 바뀌었습니다. 최신 제안을 확인한 뒤 전달하세요".into());
         }
-        let Some(LeadEvent::ForwardPlan { items, provider, model, effort, profile, .. }) =
+        let Some(LeadEvent::ForwardPlan { items, provider, model, effort, .. }) =
             events.iter().find(|e| matches!(e, LeadEvent::ForwardPlan { proposal_id: id, .. } if id == proposal_id)).cloned() else { return Err("그런 제안이 없습니다".into()) };
         let marks = thread_dir(home, thread_id).join("forward-plans");
         let mut added = Vec::new();
@@ -229,7 +227,7 @@ pub fn send_on(home: &Path, proposal_id: &str, start: &dyn Fn(&str, usize) -> io
             let first = events.iter().filter(|e| matches!(e, LeadEvent::Forward { .. })).count();
             for item in items {
                 let event = LeadEvent::Forward {
-                    at: now_iso(), project: item.project, text: item.text, provider, model: model.clone(), effort: effort.clone(), profile,
+                    at: now_iso(), project: item.project, text: item.text, provider, model: model.clone(), effort: effort.clone(),
                     proposal: Some(proposal_id.to_string()), revision: None,
                 };
                 append(home, thread_id, &event).map_err(|e| e.to_string())?;
@@ -267,8 +265,7 @@ pub fn forward(home: &Path, thread_id: &str, index: usize, spawner: &Spawner, st
     let events = read_thread(home, thread_id);
     if !thread_project(&events).is_some_and(|project| is_overall(home, &project)) { return Err("전체 총괄 대화가 아닙니다".into()); }
     let Some(request) = events.iter().filter(|e| matches!(e, LeadEvent::Forward { .. })).nth(index).cloned() else { return Err("넘길 요청이 없습니다".into()) };
-    let LeadEvent::Forward { at, project, text, provider, model, effort, profile, proposal, revision } = &request else { unreachable!() };
-    let root = (*profile == Profile::ProjectO).then(clean::default_root);
+    let LeadEvent::Forward { at, project, text, provider, model, effort, proposal, revision } = &request else { unreachable!() };
     // A revision goes back to the thread whose plan it revises, while that thread is open.
     let destination = match revision.as_deref().and_then(super::plan_thread) {
         Some(thread) if super::is_open(home, project, thread) => Ok(thread.to_string()),
@@ -285,7 +282,6 @@ pub fn forward(home: &Path, thread_id: &str, index: usize, spawner: &Spawner, st
             text,
             attach: &[],
             fresh: false,
-            clean: root.as_deref(),
             yolo: yolo::read_enabled(home),
         };
         super::send_forwarded(home, &req, spawner, thread_id, at, index)
@@ -309,10 +305,10 @@ pub fn forward(home: &Path, thread_id: &str, index: usize, spawner: &Spawner, st
 }
 
 /// The overall lead reviews `plan_id`, made of `request`, in its thread `source`, with the
-/// request's agent and profile, once no other turn answers there. Its verdict lands in both
+/// request's agent, once no other turn answers there. Its verdict lands in both
 /// threads; `approve` runs the plan, `revise` passes the notes on to the project lead again.
 fn review(home: &Path, source: &str, request: &LeadEvent, proposal: &str, plan_id: &str, spawner: &Spawner, starts: &Starts) -> Result<(), String> {
-    let LeadEvent::Forward { at, project, text, provider, model, effort, profile, .. } = request else { return Err("전달 기록이 아닙니다".into()) };
+    let LeadEvent::Forward { at, project, text, provider, model, effort, .. } = request else { return Err("전달 기록이 아닙니다".into()) };
     let root_project = thread_project(&read_thread(home, source)).ok_or("전체 총괄 대화를 확인할 수 없습니다")?;
     let deadline = Instant::now() + super::TURN_LIMIT;
     while running(home, source).is_some() {
@@ -322,7 +318,6 @@ fn review(home: &Path, source: &str, request: &LeadEvent, proposal: &str, plan_i
     let since = chrono::DateTime::parse_from_rfc3339(at).map_err(|e| e.to_string())?.with_timezone(&Utc);
     let target = ReviewTarget { project: project.clone(), plan_id: plan_id.to_string(), data: review_data(home, plan_id, text)? };
     let ask = format!("{}의 계획 {plan_id}을 검토해 주세요", project_name(project));
-    let root = (*profile == Profile::ProjectO).then(clean::default_root);
     let req = SendRequest {
         project: &root_project,
         thread: Some(source),
@@ -332,7 +327,6 @@ fn review(home: &Path, source: &str, request: &LeadEvent, proposal: &str, plan_i
         text: &ask,
         attach: &[],
         fresh: false,
-        clean: root.as_deref(),
         yolo: false,
     };
     if stopped_since(home, source, since) { return Err("전체 총괄이 중지되었습니다".into()); }
@@ -347,7 +341,7 @@ fn review(home: &Path, source: &str, request: &LeadEvent, proposal: &str, plan_i
             return Err("전체 총괄이 중지되었거나 닫혀 검토 결과를 적용하지 않았습니다".into());
         }
     }
-    let applied = super::apply_review(home, &verdict, *profile, since, starts.run).map_err(|why| format!("검토 결과를 적용하지 못했습니다({why})"))?;
+    let applied = super::apply_review(home, &verdict, since, starts.run).map_err(|why| format!("검토 결과를 적용하지 못했습니다({why})"))?;
     match word {
         Verdict::Approve => {
             if !applied.iter().any(|e| matches!(e, LeadEvent::Dispatch { .. })) {
@@ -363,7 +357,7 @@ fn review(home: &Path, source: &str, request: &LeadEvent, proposal: &str, plan_i
 /// Passes a review's notes on to the project lead that made `plan_id`, at most [`MAX_REVISIONS`]
 /// times for one proposal and project.
 fn revise(home: &Path, source: &str, request: &LeadEvent, proposal: &str, plan_id: &str, notes: &str, start: &dyn Fn(&str, usize) -> io::Result<()>) -> Result<(), String> {
-    let LeadEvent::Forward { project, provider, model, effort, profile, .. } = request else { return Err("전달 기록이 아닙니다".into()) };
+    let LeadEvent::Forward { project, provider, model, effort, .. } = request else { return Err("전달 기록이 아닙니다".into()) };
     let index = {
         let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(thread_dir(home, source).join("dispatch.lock")).map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
@@ -379,7 +373,7 @@ fn revise(home: &Path, source: &str, request: &LeadEvent, proposal: &str, plan_i
             return append(home, source, &LeadEvent::Warning { at: now_iso(), text: format!("{}: {why}. 계획은 사람의 실행을 기다립니다", project_name(project)) }).map_err(|e| e.to_string());
         }
         append(home, source, &LeadEvent::Forward {
-            at: now_iso(), project: project.clone(), text: notes.to_string(), provider: *provider, model: model.clone(), effort: effort.clone(), profile: *profile,
+            at: now_iso(), project: project.clone(), text: notes.to_string(), provider: *provider, model: model.clone(), effort: effort.clone(),
             proposal: Some(proposal.to_string()), revision: Some(plan_id.to_string()),
         }).map_err(|e| e.to_string())?;
         events.iter().filter(|e| matches!(e, LeadEvent::Forward { .. })).count()

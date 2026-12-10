@@ -122,7 +122,7 @@ export function sameOrigin(req: IncomingMessage): boolean {
 }
 
 /** `/agents/<id>/<action>` with a known agent id, the only ones `o agents` takes. */
-const AGENT_ACTION = /^\/agents\/(claude|codex|agy|opencode|devin)\/(install|login|setup)$/;
+const AGENT_ACTION = /^\/agents\/(claude|codex|agy|opencode|devin)\/(install|login)$/;
 
 /** A PR number or github.com pull address, as `o review` takes it (platform/backend PR_SELECTOR). */
 const PR_SELECTOR = /^(?:[1-9]\d{0,6}|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d{0,6})$/;
@@ -198,8 +198,7 @@ async function lead(req: IncomingMessage, res: ServerResponse, path: string, que
       return true;
     }
     const project = query.get("project");
-    const clean = query.get("clean") !== "false";
-    run(o(["lead", "models", "--provider", provider, "--profile", clean ? "project-o" : "own", ...(project ? ["--project", project] : []), ...(query.get("refresh") === "true" ? ["--refresh"] : [])]));
+    run(o(["lead", "models", "--provider", provider, ...(project ? ["--project", project] : []), ...(query.get("refresh") === "true" ? ["--refresh"] : [])]));
     return true;
   }
   if (req.method !== "POST" || !path.startsWith("/lead/")) return false;
@@ -299,7 +298,7 @@ async function lead(req: IncomingMessage, res: ServerResponse, path: string, que
       if (!Array.isArray(caps) || !caps.includes("work-graph-v1") || !caps.includes("lead-worktrees-v1") || !caps.includes("lead-copy-workspaces-v1") || !caps.includes("approved-run-input-v1")) {
         throw new Error("O CLI가 작업 그래프와 워크트리 격리를 지원하지 않습니다. 앱과 같은 버전의 O CLI를 다시 빌드하세요");
       }
-      return oWithInput(["lead", "dispatch", plan, "--profile", query.get("clean") === "1" ? "project-o" : "own", "--mode", mode, "--expected-plan"], expected, 60_000);
+      return oWithInput(["lead", "dispatch", plan, "--mode", mode, "--expected-plan"], expected, 60_000);
     }));
     return true;
   }
@@ -338,7 +337,7 @@ async function lead(req: IncomingMessage, res: ServerResponse, path: string, que
     return true;
   }
   if (path === "/lead/send") {
-    let input: { thread?: unknown; provider?: unknown; model?: unknown; effort?: unknown; text?: unknown; attachments?: unknown; clean?: unknown };
+    let input: { thread?: unknown; provider?: unknown; model?: unknown; effort?: unknown; text?: unknown; attachments?: unknown };
     try {
       input = JSON.parse((await body(req, 256 * 1024)).toString("utf8"));
     } catch {
@@ -369,7 +368,7 @@ async function lead(req: IncomingMessage, res: ServerResponse, path: string, que
     }
     const model = typeof input.model === "string" && input.model ? ["--model", input.model] : [];
     const args = ["lead", "send", "--manual-dispatch", "--project", project, ...(typeof input.thread === "string" ? ["--thread", input.thread] : []), "--provider", provider, ...model, ...effort, ...files.flatMap((f) => ["--attach", f])];
-    run(oWithInput([...args, "--profile", input.clean === true ? "project-o" : "own", "-"], Buffer.from(input.text, "utf8"), LEAD_TIMEOUT_MS));
+    run(oWithInput([...args, "-"], Buffer.from(input.text, "utf8"), LEAD_TIMEOUT_MS));
     return true;
   }
   return false;
@@ -412,7 +411,7 @@ async function graph(req: IncomingMessage, res: ServerResponse, path: string, qu
   if (path === "/graph/build") return project ? run(["build", "--project", project], GRAPH_TIMEOUT_MS) : fail(400, "프로젝트가 필요합니다");
   if (path === "/graph/deep") {
     if (!project) return fail(400, "프로젝트가 필요합니다");
-    const args = ["deep", "--project", project, "--profile", input.clean === true ? "project-o" : "own"];
+    const args = ["deep", "--project", project];
     if (input.provider != null) {
       if (typeof input.provider !== "string" || !GRAPH_PROVIDER.test(input.provider)) return fail(400, "Deep 에이전트는 codex 또는 claude입니다");
       args.push("--provider", input.provider);
@@ -581,8 +580,8 @@ export async function term(req: IncomingMessage, res: ServerResponse, path: stri
  * agent CLI status, the official install and sign-in, and About, each through `o`.
  */
 export function liveRuns(): Plugin {
-  // One usage probe at a time; another profile's refresh is read after it, not answered with it.
-  const refreshUsage = keyedRefresh((profile) => o(["usage", "--json", ...(profile === "project-o" || profile === "own" ? ["--profile", profile] : [])]));
+  // One usage probe at a time: a refresh asked while one runs is read after it, not answered with it.
+  const refreshUsage = keyedRefresh(() => o(["usage", "--json"]));
   const error = (res: ServerResponse) => (e: Error) => send(res, 500, JSON.stringify({ error: e.message }));
   return {
     name: "project-o-live-runs",
@@ -612,9 +611,8 @@ export function liveRuns(): Plugin {
         }
         if (req.method === "GET" && path === "/usage") return void o(["usage", "--cached", "--json"]).then((out) => send(res, 200, out), error(res));
         if (req.method === "POST" && path === "/usage/refresh") {
-          // Whose login to ask (`o usage --profile`); anything else leaves the choice to `o`.
-          const profile = new URLSearchParams(req.url?.split("?")[1] ?? "").get("profile") ?? "";
-          return void refreshUsage(profile).then((out) => send(res, 200, out), error(res));
+          // Always the person's own CLI setup (ADR-0052); an old `?profile=` is ignored.
+          return void refreshUsage("own").then((out) => send(res, 200, out), error(res));
         }
         const query = new URLSearchParams(req.url?.split("?")[1] ?? "");
         if (req.method === "GET" && path === "/changes") {
@@ -663,10 +661,10 @@ export function liveRuns(): Plugin {
           if (req.method === "GET" && path === "/yolo") return void o(["yolo", "--json"]).then((out) => send(res, 200, out), error(res));
           if (req.method === "POST" && path === "/yolo") {
             void (async () => {
-            let change: { enabled?: boolean; maxCards?: number; perHour?: number; dedupeMinutes?: number };
+            let change: { enabled?: boolean; bypass?: boolean; maxCards?: number; perHour?: number; dedupeMinutes?: number };
             try { change = JSON.parse((await body(req, 4096)).toString("utf8")); }
             catch { return send(res, 400, JSON.stringify({ error: "설정이 올바르지 않습니다" })); }
-            if (!change || typeof change !== "object" || (change.enabled !== undefined && typeof change.enabled !== "boolean") ||
+            if (!change || typeof change !== "object" || (change.enabled !== undefined && typeof change.enabled !== "boolean") || (change.bypass !== undefined && typeof change.bypass !== "boolean") ||
                 [change.maxCards, change.perHour, change.dedupeMinutes].some((v) => v !== undefined && (!Number.isInteger(v) || typeof v !== "number"))) {
               return send(res, 400, JSON.stringify({ error: "설정이 올바르지 않습니다" }));
             }
@@ -675,6 +673,7 @@ export function liveRuns(): Plugin {
             if (change.perHour !== undefined) args.push("--per-hour", String(change.perHour));
             if (change.dedupeMinutes !== undefined) args.push("--dedupe-minutes", String(change.dedupeMinutes));
             if (change.enabled !== undefined) args.push(change.enabled ? "--on" : "--off");
+            if (change.bypass !== undefined) args.push("--bypass", change.bypass ? "on" : "off");
             return void o(args).then((out) => send(res, 200, out), error(res));
             })();
             return;
@@ -686,8 +685,7 @@ export function liveRuns(): Plugin {
         if (path === "/term" || path?.startsWith("/term/")) {
           return void term(req, res, path, query).then((handled) => (handled ? undefined : next()), error(res));
         }
-        const clean = query.get("clean") === "1" ? ["--clean"] : [];
-        if (req.method === "GET" && path === "/agents") return void o(["agents", "status", "--json", ...clean]).then((out) => send(res, 200, out), error(res));
+        if (req.method === "GET" && path === "/agents") return void o(["agents", "status", "--json"]).then((out) => send(res, 200, out), error(res));
         if (req.method === "GET" && path === "/agents/catalog") return void o(["agents", "list", "--all", "--json"]).then((out) => send(res, 200, out), error(res));
         if (req.method === "POST" && path === "/agents/terminal") return void o(["agents", "terminal", "--json"]).then((out) => send(res, 200, out), error(res));
         if (req.method === "GET" && path === "/about") return void o(["about", "--json"]).then((out) => send(res, 200, JSON.stringify({ ...JSON.parse(out), commit: "", builtAt: "" })), error(res));
@@ -726,7 +724,7 @@ export function liveRuns(): Plugin {
           if (!PR_SELECTOR.test(pr) || !ABSOLUTE.test(project) || !existsSync(project)) {
             return send(res, 400, JSON.stringify({ error: "PR 번호(또는 github.com PR 주소)와 프로젝트 폴더가 필요합니다" }));
           }
-          return void o(["review", pr, "--post", "--detach", "--profile", query.get("clean") === "1" ? "project-o" : "own"], 120_000, project).then((out) => send(res, 200, out), error(res));
+          return void o(["review", pr, "--post", "--detach"], 120_000, project).then((out) => send(res, 200, out), error(res));
         }
         if (req.method === "GET" && path === "/tokens") {
           const project = query.get("project");
@@ -745,8 +743,7 @@ export function liveRuns(): Plugin {
         const action = req.method === "POST" ? AGENT_ACTION.exec(path ?? "") : null;
         if (action) {
           const [, id, verb] = action;
-          const args = verb === "install" ? ["agents", "install", id, "--json"] : verb === "setup" ? ["agents", "setup", id, "--json"] : ["agents", "open-login", id, "--json", ...clean];
-          // The sandbox check (setup up to 5 minutes, then a probe card up to 2) needs as long as an install.
+          const args = verb === "install" ? ["agents", "install", id, "--json"] : ["agents", "open-login", id, "--json"];
           return void o(args, verb === "login" ? 60_000 : INSTALL_TIMEOUT_MS).then((out) => send(res, 200, out), error(res));
         }
         next();

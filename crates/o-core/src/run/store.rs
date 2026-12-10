@@ -3,7 +3,7 @@
 //! here. Tests pass their own `home` to these functions instead.
 //!
 //! ```text
-//! runs/<runId>/plan.json · events.jsonl · cards/<id>.raw.jsonl · stop · clean (o dispatch --clean)
+//! runs/<runId>/plan.json · events.jsonl · cards/<id>.raw.jsonl · stop · clean (old runs only, ADR-0052)
 //!              · yolo (YOLO 모드, ADR-0014) · runner.json (the runner's pid and start time)
 //! active/<runId>.<cardId>.json   running card markers ({ pid, provider })
 //! o.db                           the run index, card starts (daily statistics), held slots, cooldowns and
@@ -402,7 +402,6 @@ pub fn policy_context(home: &Path, now: DateTime<Utc>) -> io::Result<PolicyConte
         o_home: home.to_string_lossy().into_owned(),
         user_home: user_home().to_string_lossy().into_owned(),
         resolve: Box::new(resolved_path),
-        profile_not_ready: Box::new(|provider| crate::agents::clean::profile_not_ready(&crate::agents::clean::default_root(), provider)),
         agy_workers_allowed: crate::agents::agy::workers_allowed(home),
     })
 }
@@ -438,21 +437,16 @@ pub fn stop_requested(home: &Path, run_id: &str) -> bool {
     run_dir(home, run_id).join("stop").exists()
 }
 
-/// `o dispatch --clean`: the runner starts this run's cards with clean agent profiles (see `clean`).
-pub fn mark_clean(home: &Path, run_id: &str) -> io::Result<()> {
-    fs::write(run_dir(home, run_id).join("clean"), "")
-}
-
+/// Whether the run was started on the project_O profile (`o dispatch --clean`, removed by
+/// ADR-0052): only old runs carry the `clean` marker; nothing writes it any more. `o tokens`
+/// still groups old runs by it, and a follow-up does not continue such a run.
 pub fn is_clean(home: &Path, run_id: &str) -> bool {
     run_dir(home, run_id).join("clean").exists()
 }
 
-/// project_O 프로필 사용 (ADR-0013): how this run's cards are set up, as the `clean` and
-/// `no-context` markers the runner and `o tokens` read.
+/// How this run's cards are set up, as the `no-context` and `yolo` markers the runner and
+/// `o tokens` read (ADR-0013, ADR-0052).
 pub fn mark_mode(home: &Path, run_id: &str, mode: &RunMode) -> io::Result<()> {
-    if mode.clean() {
-        mark_clean(home, run_id)?;
-    }
     if !mode.context {
         crate::context::mark_off(home, run_id)?;
     }

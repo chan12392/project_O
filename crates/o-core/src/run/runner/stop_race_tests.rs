@@ -48,7 +48,7 @@ fn stop_completed_before_resume_never_starts_child() {
         });
         let (done_tx, done_rx) = mpsc::sync_channel(1);
         let worker_home = home.clone();
-        let worker = thread::spawn(move || { let result = run_plan(&worker_home, "run", &plan, None, spawner); let _ = done_tx.send(result); });
+        let worker = thread::spawn(move || { let result = run_plan(&worker_home, "run", &plan, spawner); let _ = done_tx.send(result); });
         ready_rx.recv_timeout(WAIT).expect("child did not reach resume boundary");
         assert!(stop_run(&home, "run").unwrap());
         continue_tx.send(()).unwrap();

@@ -15,7 +15,7 @@ use o_core::context::{self, Hit, CONTEXT_BEGIN, CONTEXT_END, INJECT_CHARS, SECTI
 use o_core::run::plan::{Card, Plan, ProviderId};
 use o_core::providers::{card_prompt_with, launch_spec, launch_spec_with, LaunchSpec, TeamChannel};
 use o_core::run::runner::{run_plan, Spawner};
-use o_core::run::store::{create_run, mark_clean, read_event_values, run_dir};
+use o_core::run::store::{create_run, read_event_values, run_dir};
 use serde_json::{json, Value};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -273,7 +273,7 @@ fn the_runner_hands_each_card_its_section() {
         command.current_dir(cwd).arg("--list");
         Ok(command)
     });
-    run_plan(&home, "now", &p, None, spawner).unwrap();
+    run_plan(&home, "now", &p, spawner).unwrap();
     let specs = seen.lock().unwrap();
     let prompt = |id: &str| specs.iter().find(|s| s.env["O_CARD_ID"] == id).unwrap().stdin.clone().unwrap();
     assert!(prompt("c").contains(SECTION_HEADER) && prompt("c").contains(&format!("{CONTEXT_BEGIN}\n- [결과 · r1/art · ")));
@@ -407,7 +407,8 @@ fn tokens_are_grouped_by_mode_and_context_with_averages_per_card_and_provider() 
         usage("x", 40.0, 10.0, 5.0),
         usage("y", 60.0, 0.0, 6.0),
     ]);
-    mark_clean(&home, "c1").unwrap();
+    // A run from before ADR-0052 that used the removed project_O profile (`o dispatch --clean`).
+    std::fs::write(run_dir(&home, "c1").join("clean"), "").unwrap();
     append(&home, "o1", &[start("o1", "2026-11-02T11:00:00.000Z", "C:/work/other", &[("z", "codex")]), usage("z", 1.0, 1.0, 1.0)]);
 
     let all = report(&home, &TokenQuery::default()).unwrap();
