@@ -133,7 +133,7 @@ Every run leaves an `events.jsonl` (an append-only source record), and the scree
 | `o hook` / `o scan --all\|--staged\|--pre-push` | Agent hook / policy scan |
 | `o sync-mirror <folder>` | Fast-forwards a mirror (the team uses `test_2`; other protected branches work too) — for the scheduled task |
 | `o agents status\|install\|open-login` / `o about` | Agent CLI install and login state, official install and login windows / version and folder locations (the same actions as the desktop app) |
-| `o yolo [--on\|--off] [--bypass on\|off]` | YOLO mode and its auto-run limits; allowing permission-bypass switches (person only, [ADR-0053](decisions/0053-guard-relaxed-to-baekho-harness.md)) |
+| `o yolo [--on\|--off] [--bypass on\|off]` | YOLO mode and its auto-run limits; allowing permission-bypass switches (person only, [ADR-0053](decisions/0053-guard-relaxed-to-o-harness.md)) |
 | `o sweep [--apply] [--repo <folder>] [--json]` / `o sweep --archive <branch>` | Preview and clean up merged, idle worktrees and local branches (`--apply` and `--archive` are person only, [ADR-0054](decisions/0054-sweep-merged-worktrees-and-branches.md)) |
 
 ### Daily usage budget ([ADR-0004](decisions/0004-daily-usage-budget.md), [ADR-0013](decisions/0013-profile-and-budget-switches.md))

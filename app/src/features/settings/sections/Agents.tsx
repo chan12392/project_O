@@ -5,7 +5,7 @@ import { lastProject } from "../../../data/settings.ts";
 import { MODEL_ID } from "../../../../../src/core/lead.ts";
 import type { AgentId, FallbackSettings } from "../../../platform/backend/index.ts";
 import { errorText } from "../../../lib/format.ts";
-import { BUDGET_PERCENTS, type AgentCatalogEntry, type AgyChange, type AgyReport, type Backend, type BudgetPercent, type BillingMode, type BillingReport, type BudgetReport, type RamChange, type RamReport, type YoloChange, type YoloReport } from "../../../platform/backend/index.ts";
+import { BUDGET_PERCENTS, type AgentCatalogEntry, type Backend, type BudgetPercent, type BillingMode, type BillingReport, type BudgetReport, type RamChange, type RamReport, type YoloChange, type YoloReport } from "../../../platform/backend/index.ts";
 import { BUTTON_SECONDARY, Segmented, SettingsRow, SubHeading, Switch } from "../../../ui/controls.tsx";
 import { TERM_DESKTOP_ONLY } from "../../../../../src/core/terminal.ts";
 import { ExternalAnchor } from "../../../ui/ExternalAnchor.tsx";
@@ -30,7 +30,6 @@ function AgentsSection({ api, onOnboarding }: { api: Backend; onOnboarding: () =
         <BillingRow billing={billing} />
         <FallbackRows api={api} />
         <YoloRows api={api} />
-        <AgyRows api={api} />
       </Rows>
       <div>
         <div className="flex items-end justify-between gap-3">
@@ -202,105 +201,6 @@ function useBilling(api: Backend) {
     finally { setBusy(false); }
   };
   return { report, error, busy, save };
-}
-
-/**
- * Antigravity (ADR-0042): the terminal lead is always on — the person talks in its official
- * terminal themselves. Worker cards are on by default (ADR-0055); the provider notice stays
- * beside the switch because O's worker paste can count as third-party handling.
- */
-function AgyRows({ api }: { api: Backend }) {
-  const [report, setReport] = useState<AgyReport>();
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    void api.agyGet().then(setReport, (e) => setError(`읽지 못했습니다: ${errorText(e)}`));
-  }, [api]);
-  const save = async (change: AgyChange) => {
-    setBusy(true);
-    try {
-      setReport(await api.agySet(change));
-      setError("");
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const notice = report?.notice;
-  if (!api.canDriveTerminals) {
-    // The dev server does not offer `o agy` changes (ADR-0042): show the state read-only.
-    return (
-      <>
-        <SettingsRow label="Antigravity" description="총괄: 터미널에서 직접 대화 (항상 가능)" control={null} />
-        <SettingsRow
-          label="작업 에이전트로 사용"
-          description={
-            <>
-              {TERM_DESKTOP_ONLY}
-              {report && (
-                <span className="mt-1 block text-2xs text-muted-foreground">
-                  현재: 작업 에이전트 {report.workers ? "사용" : "사용 안 함"} · 붙여넣기 전에 확인 {report.confirmPaste ? "켜짐" : "꺼짐"}
-                </span>
-              )}
-              {error && (
-                <span role="alert" className="mt-1 block text-destructive">
-                  {error}
-                </span>
-              )}
-            </>
-          }
-          control={null}
-        />
-      </>
-    );
-  }
-  return (
-    <>
-      <SettingsRow label="Antigravity" description="총괄: 터미널에서 직접 대화 (항상 가능)" control={null} />
-      <SettingsRow
-        id="agy-workers-label"
-        label="작업 에이전트로 사용"
-        description={
-          <>
-            켜면 계획이 Antigravity 작업카드를 만들 수 있습니다. "붙여넣기 전에 확인"이 켜져 있으면 작업 내용을 터미널에 붙여넣을 때마다 사람이 승인하고, 꺼져 있으면 터미널이 준비되면 O가 한 번 자동으로 붙여넣습니다. 끄면 카드를 만들지 않습니다.
-            {notice && (
-              <span className="mt-2 block rounded-md border px-3 py-2.5 text-xs">
-                {notice.quotes.map((quote, i) => (
-                  <span key={i} className="block italic text-muted-foreground">
-                    “{quote}”
-                  </span>
-                ))}
-                <span className="mt-1.5 flex flex-wrap gap-3">
-                  {notice.links.map((link) => (
-                    <ExternalAnchor key={link.url} href={link.url} className="underline focus-ring">
-                      {link.label}
-                    </ExternalAnchor>
-                  ))}
-                </span>
-                <span className="mt-1.5 block text-status-warning-text">{notice.warning}</span>
-              </span>
-            )}
-            {report?.workers && report.acknowledgedAt && <span className="mt-1.5 block text-2xs text-muted-foreground">켠 시각: {report.acknowledgedAt}</span>}
-            {error && (
-              <span role="alert" className="mt-1 block text-destructive">
-                {error}
-              </span>
-            )}
-          </>
-        }
-        control={<Switch checked={report?.workers ?? false} disabled={!report || busy} labelledBy="agy-workers-label" onChange={(workers) => void save({ workers })} />}
-      />
-      {report?.workers && (
-        <SettingsRow
-          id="agy-paste-label"
-          label="붙여넣기 전에 확인"
-          description="켜면 작업 내용을 Antigravity 터미널에 붙여넣기 전에 한 번씩 사람이 승인합니다. 끄면 터미널이 준비되면 O가 한 번 자동으로 붙여넣습니다."
-          control={<Switch checked={report.confirmPaste} disabled={busy} labelledBy="agy-paste-label" onChange={(confirmPaste) => void save({ confirmPaste })} />}
-        />
-      )}
-    </>
-  );
 }
 
 function BillingRow({ billing: { report, error, busy, save } }: { billing: ReturnType<typeof useBilling> }) {

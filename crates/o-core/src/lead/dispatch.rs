@@ -19,7 +19,6 @@ pub(super) fn check_generated_plan(home: &Path, project: &str, plan: Value) -> (
     let (plan, mut violations, notices) = check_lead_plan(home, project, plan);
     for card in plan["cards"].as_array().into_iter().flatten() {
         let Some(provider) = card["provider"].as_str().and_then(ProviderId::parse) else { continue };
-        if providers::get(provider).terminal_card() { continue; }
         let model = card["model"].as_str().filter(|s| !s.is_empty());
         let effort = card["effort"].as_str().filter(|s| !s.is_empty());
         let error = if model.is_none() || effort.is_none() { Some("새 총괄 계획의 헤드리스 카드는 model과 effort를 명시해야 합니다".into()) }
@@ -31,7 +30,7 @@ pub(super) fn check_generated_plan(home: &Path, project: &str, plan: Value) -> (
 
 #[cfg(test)]
 #[test]
-fn generated_headless_plans_require_explicit_choices_but_legacy_and_terminal_plans_do_not() {
+fn generated_plans_require_explicit_choices_but_legacy_plans_do_not() {
     let dir = std::env::temp_dir().join(format!("o-generated-model-{}", store::new_run_id(Utc::now())));
     let project = dir.join("project");
     fs::create_dir_all(&project).unwrap();
@@ -43,8 +42,8 @@ fn generated_headless_plans_require_explicit_choices_but_legacy_and_terminal_pla
     plan["cards"][0]["model"] = serde_json::json!("explicit-model");
     plan["cards"][0]["effort"] = serde_json::json!("medium");
     assert!(!check_generated_plan(&home, &project, plan).1.iter().any(|v| v.rule == "model-selection"));
-    let terminal = serde_json::json!({"title":"fixture","cards":[{"id":"a","provider":"agy","task":"inspect"}]});
-    assert!(!check_generated_plan(&home, &project, terminal).1.iter().any(|v| v.rule == "model-selection"));
+    let agy = serde_json::json!({"title":"fixture","cards":[{"id":"a","provider":"agy","task":"inspect"}]});
+    assert!(check_generated_plan(&home, &project, agy).1.iter().any(|v| v.rule == "model-selection"), "Antigravity cards name model and effort like the others (ADR-0055)");
 }
 
 /// `<threadId>-p<n>` → the thread id.
@@ -221,7 +220,6 @@ pub fn send_with_autorun_and_followups(home: &Path, req: &SendRequest<'_>, spawn
 /// A user-created schedule authorizes dispatch, but keeps the lead and cards in normal mode.
 pub fn send_with_scheduled_autorun(home: &Path, req: &SendRequest<'_>, spawner: &Spawner, start: &StartRun<'_>) -> Result<Vec<LeadEvent>, String> {
     if req.yolo { return Err("예약 요청은 일반 권한으로 실행해야 합니다".into()); }
-    if req.provider == ProviderId::Agy { return Err("예약에서는 Antigravity를 실행할 수 없습니다".into()); }
     send_with_auto(home, req, spawner, start, None, true)
 }
 
@@ -241,9 +239,7 @@ fn send_with_auto(home: &Path, req: &SendRequest<'_>, spawner: &Spawner, start: 
             return Ok(added);
         }
     };
-    let scheduled_agy = scheduled && plan.get("cards").and_then(Value::as_array).is_some_and(|cards| cards.iter().any(|card| card.get("provider").and_then(Value::as_str) == Some("agy")));
-    let wait = if scheduled_agy { Some("예약에서는 Antigravity를 실행할 수 없습니다".to_string()) }
-        else { (!req.yolo && !scheduled).then(|| "YOLO 모드가 꺼져 있어 실행을 기다립니다".to_string()) };
+    let wait = (!req.yolo && !scheduled).then(|| "YOLO 모드가 꺼져 있어 실행을 기다립니다".to_string());
     let mode = RunMode { yolo: req.yolo, ..RunMode::default() };
     added.extend(auto_dispatch(home, &plan_id, &plan, ok, mode, turn_started, wait, start, scheduled)?);
     Ok(added)
@@ -304,7 +300,6 @@ fn auto_dispatch(home: &Path, plan_id: &str, plan: &Value, ok: bool, mode: RunMo
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok()).is_some_and(|at| at.with_timezone(&Utc) >= since);
     let reason = if stopped { Some("모두 중지 요청으로 자동 실행을 취소했습니다".to_string()) }
         else if wait.is_some() { wait }
-        else if checked.as_ref().ok().is_some_and(|result| result.violations.iter().any(|v| v.rule == "provider-terms")) { Some(crate::policy::AGY_UNAVAILABLE.to_string()) }
         else if let (true, Some(valid_plan), Some(plan_hash)) = (ok, valid.as_ref(), hash.as_deref()) {
             let facts = AutoRunFacts { budget_on: budget::read_enabled_for_autorun(home), cards: valid_plan.cards.len(), running: &running, past: &past, hash: plan_hash, now };
             yolo::check_auto_run(&facts, yolo::read_limits(home)).err()

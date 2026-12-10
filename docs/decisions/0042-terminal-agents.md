@@ -1,6 +1,6 @@
 # ADR-0042: 터미널 에이전트 — 채팅 UI가 없는 CLI는 터미널로 띄우고, 파일로 일을 주고받는다
 
-- 상태: 채택 (2026-11-11, 대표 결정으로 구현과 함께)
+- 상태: 채택 (2026-11-11, 대표 결정으로 구현과 함께). §2 터미널 카드와 §3의 Antigravity 작업 에이전트 설정은 [ADR-0055](0055-antigravity-parity.md)로 대체됐다(2026-12-11). 총괄 터미널(§1)은 남는다.
 - 날짜: 2026-11-10
 - 별도 승인 대기 없음 (ADR-0012)
 - 관련: [ADR-0020](0020-antigravity-policy.md)(Antigravity 실행 보류 — 이 결정이 범위를 바꾼다), [ADR-0008](0008-lead-chat.md)(총괄 채팅), [ADR-0016](0016-devin.md)(Devin), [ADR-0022](0022-agent-session-continuations.md)(총괄 후속 지시), [ADR-0002](0002-security-hardening.md)(카드 권한)

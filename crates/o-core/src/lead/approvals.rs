@@ -274,7 +274,7 @@ pub fn refusals(home: &Path, project: &str, request: &Request) -> Vec<String> {
 /// One request through to its outcome: O's own refusals, then the person's decision, a stop of
 /// the turn (`token`'s), or `wait` running out. `tick` runs every few seconds of the wait.
 pub fn ask(home: &Path, thread_id: &str, token: &str, project: &str, request: Request, wait: Duration, tick: &mut dyn FnMut()) -> Outcome {
-    if !is_run_id(thread_id) || token.is_empty() || crate::agents::agy::inside_card()
+    if !is_run_id(thread_id) || token.is_empty() || crate::agents::inside_card()
         || !live_turn(home, thread_id, token)
         || super::thread_project(&super::read_thread(home, thread_id)).is_none_or(|found| !crate::projects::same(&found, project)) {
         return Outcome { allowed: false, decision: "deny", message: "현재 총괄 턴의 승인 요청이 아니어서 거부했습니다".into() };

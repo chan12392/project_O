@@ -1,5 +1,5 @@
 //! 정리 (ADR-0054): merged work branches and worktrees that finished work left behind, found and
-//! removed the way the 백호하네스 does it (branch_sweep, workers_cleanup, orca_cleanup).
+//! removed the way O_harness does it (branch_sweep, workers_cleanup, orca_cleanup).
 //!
 //! - A **worktree** goes when it is a linked worktree, clean, unused for two hours, not on a
 //!   protected or personal branch, not a live O run's checkout, and its commit is already in a
@@ -548,6 +548,6 @@ mod tests {
         for branch in ["main", "test_2", "test_1_hotfix", "younchan", "eunmi", "staging", "develop"] {
             assert!(kept_branch(branch), "{branch}");
         }
-        assert!(!kept_branch("younchan-baekho-port"));
+        assert!(!kept_branch("younchan-session-resume"));
     }
 }

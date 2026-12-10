@@ -20,7 +20,7 @@ const FIELD = "h-8 w-56 rounded-md border bg-background/50 px-2 text-xs focus-ri
 function LeadSection({ api }: { api: Backend }) {
   const settings = useSettings();
   const agent = settings.leadAgent;
-  const catalog = useLeadModels(api, agent === "agy" ? undefined : agent);
+  const catalog = useLeadModels(api, agent);
   const supported = catalog.models.find((m) => m.id === settings.leadModels[agent])?.efforts;
   const efforts = supported?.length ? supported : LEAD_EFFORTS[agent];
   return (
@@ -28,17 +28,17 @@ function LeadSection({ api }: { api: Backend }) {
       <Rows>
         <SettingsRow
           label="기본 총괄 에이전트"
-          description="총괄은 프로젝트를 읽기만 하고 작업카드 계획을 제안합니다. 읽기 전용 실행과 이어 말하기를 보장하는 Claude Code·Codex가 총괄을 맡고, Antigravity는 공식 터미널 화면에서 사람이 직접 대화합니다. 연결되지 않은 에이전트는 입력창에서 고를 수 없고 이유가 함께 보입니다."
+          description="총괄은 프로젝트를 읽기만 하고 작업카드 계획을 제안합니다. Claude Code·Codex·Antigravity가 총괄을 맡을 수 있고, Antigravity는 입력창에서 공식 터미널 화면을 따로 고를 수도 있습니다. 연결되지 않은 에이전트는 입력창에서 고를 수 없고 이유가 함께 보입니다."
           control={
             <Segmented<LeadProvider>
               label="기본 총괄 에이전트"
               value={agent}
               onChange={(leadAgent) => updateSettings({ leadAgent, leadEffort: effortFor(leadAgent, settings.leadEffort) })}
-              options={LEAD_PROVIDERS.map((id) => ({ value: id, label: id === "agy" ? `${LEAD_NAME[id]} · 터미널` : LEAD_NAME[id] }))}
+              options={LEAD_PROVIDERS.map((id) => ({ value: id, label: LEAD_NAME[id] }))}
             />
           }
         />
-        {agent !== "agy" && (
+        {(
           <SettingsRow
             label="기본 노력 수준"
             description="높을수록 계획이 꼼꼼해지지만 총괄 한 번에 드는 토큰도 늘어납니다. 카드마다의 에이전트·노력 수준은 총괄이 일에 맞게 고릅니다."
@@ -52,7 +52,7 @@ function LeadSection({ api }: { api: Backend }) {
             }
           />
         )}
-        {LEAD_PROVIDERS.filter((id) => id !== "agy").map((id) => (
+        {LEAD_PROVIDERS.map((id) => (
           <SettingsRow
             key={id}
             id={`lead-model-${id}`}

@@ -34,7 +34,7 @@
 | `run/` | `plan` `events` `runner` (`runner/card`, 실행기 테스트) `store` `leases` `index` `snapshot` `team` `team_command` `msg_relay` | 계획 형식, 정규화 이벤트(`events.jsonl` 계약), 병렬 실행기와 카드 실행·자원 예약, 상태 폴더, 자원 예약 기록과 복구(`store::…`로 부른다), SQLite 색인 `o.db`, 화면용 스냅샷, 팀 대화, `o msg`의 동작(`team_command`)과 Codex 카드의 우편함 중계(`msg_relay` — 샌드박스 안의 `o msg`가 쓴 요청을 카드 실행기가 그 카드 이름으로 실행, ADR-0043) |
 | `policy.rs` | | 계획·팀 메시지 허용 여부와 `LIMITS`. 공용 경계라 맨 위에 둔다 |
 | `providers/` | `mod.rs` `claude.rs` `codex.rs` `codex_app_server.rs` `agy.rs` `opencode.rs` `devin.rs` `stream.rs` | `Provider` 트레이트와 등록부 `providers::get`. CLI마다 실행 인자·권한, 스트림 해석, 설치·로그인, 사용량 조회. 모든 CLI는 사람의 평소 설정으로 돈다(ADR-0052). YOLO가 아닌 Codex 총괄은 `codex app-server`(읽기 전용 샌드박스, 승인 `on-request`를 사람에게, 훅 끔, ADR-0023 개정, app-server가 없는 CLI는 읽기 전용 `codex exec`), 카드와 YOLO 총괄은 `codex exec` |
-| `agents/` | `mod.rs` `billing.rs` `agy.rs` | CLI 설치·로그인 상태, API 과금 검사, Antigravity 작업 에이전트 동의와 붙여넣기 설정(ADR-0042) |
+| `agents/` | `mod.rs` `billing.rs` | CLI 설치·로그인 상태, API 과금 검사 |
 | `term/` | `mod.rs` | 호스트 세션·PTY 출력·입력·붙여넣기 승인·종료와 총괄 계획 감시. `o term`과 Tauri `term_*`가 공유한다(ADR-0042) |
 | `usage/` | `mod.rs` `probe.rs` `budget.rs` `thread_total.rs` | 구독 창 형식, `usage.json` 조회·저장(평소 설정의 로그인으로 조회), 하루 사용 예산(ADR-0004), Codex `exec` 스레드 누적에서 턴이 쓴 토큰만 세기(개정 2) |
 | `context/` | `mod.rs` `tokens.rs` | 세션 공유 컨텍스트 검색·주입과 토큰 보고(ADR-0005) |
@@ -48,7 +48,7 @@
 | `sweep.rs` | | `o sweep`(ADR-0054): 병합되고 쉰 워크트리·로컬 브랜치 미리 보기와 정리, 지우기 전 보관, 병합되지 않은 브랜치의 묶음 보관 |
 | `sys/` | `proc` `pty` `resolve` `js` `mirror` `agent_job` `win_launch` | 프로세스·Job Object·Windows ConPTY, 셸 없이 CLI 찾기, JS와 같은 시각·문자열 형식, 거울 동기화, 카드·총괄의 이름 있는 작업 개체와 그 안인지의 판정(`agent_job`, ADR-0043) |
 
-Antigravity 총괄은 사람이 쓰는 터미널이며, 작업 에이전트는 기본 켜짐으로 터미널 카드로 실행한다. `o agy`로 설정하고 `o term`으로 세션을 다룬다(ADR-0042, ADR-0055).
+Antigravity는 다른 에이전트와 같은 창 없는 카드·총괄로 실행하고, 공식 터미널 화면은 총괄로 따로 쓸 수 있다. `o term`으로 세션을 다룬다(ADR-0042 §1, ADR-0055).
 
 순수 모듈(`run::plan`, `run::events`, `run::snapshot`, `policy`, 각 프로바이더의 스트림 해석)은 파일·프로세스를 건드리지 않는다.
 
@@ -58,9 +58,9 @@ Antigravity 총괄은 사람이 쓰는 터미널이며, 작업 에이전트는 �
 
 숨김 명령 `o _job-watch`는 Windows 전용 `run::job_watch`를 실행한다. 실행기 종료 뒤 카드 Job을 종료하고 활성 프로세스 수 0과 보유한 프로세스 핸들의 종료 신호를 확인한 다음, 정확히 일치하는 자원 예약에 `exit_confirmed`를 남긴다([ADR-0039](decisions/0039-dead-runner-cleanup.md)).
 
-`o agy`는 작업 에이전트 동의와 붙여넣기 설정을, `o term open|list|read|write|resize|paste|close`는 터미널 세션을 다룬다. 숨김 `o _term`은 총괄 터미널 호스트다(ADR-0042). Tauri 명령은 `commands/agy.rs`와 `commands/term.rs`에 있다.
+`o term open|list|read|write|resize|paste|close`는 터미널 세션을 다룬다. 숨김 `o _term`은 총괄 터미널 호스트다(ADR-0042). Tauri 명령은 `commands/term.rs`에 있다.
 
-터미널 입력은 세션 잠금으로 순서를 정하고 한 번에 최대 64 KiB를 받는다. 총괄 계획은 비어 있지 않은 파일이 1.5초, 카드 완료 문서는 500ms 동안 안정된 뒤 읽으며 계획 이름과 내용 해시로 재접수를 구분한다. 완료 문서는 `O-DONE` 첫 줄과 `O-END` 마지막 줄에 같은 일회용 값이 있어야 한다. 터미널 카드의 모델·노력 수준은 CLI 현재 설정을 쓰고 계획 검사에서 안내한다.
+터미널 입력은 세션 잠금으로 순서를 정하고 한 번에 최대 64 KiB를 받는다. 총괄 계획은 비어 있지 않은 파일이 1.5초 동안 안정된 뒤 읽으며 계획 이름과 내용 해시로 재접수를 구분한다.
 
 `o resources`와 상태 표시줄의 자원 예약 점검은 남은 예약을 보여 준다. 일반 복구는 종료 증거를 검사한다. 실행기와 작업 프로세스의 종료만 확인되고 자손 종료는 불명인 예약은 사람이 모든 자손의 종료를 직접 확인한 뒤 앱에서 확인하거나 `o resources recover <id> --confirm-exited`로 복구한다. 저장소는 복구 직전 트랜잭션에서 프로세스 신원을 다시 검사한다(ADR-0039 개정 3).
 
@@ -151,7 +151,7 @@ Antigravity 총괄은 사람이 쓰는 터미널이며, 작업 에이전트는 �
 
 ## 바꿀 때 지키는 것
 
-- 프로바이더 보안 동작(허용 도구 `Bash(o msg *)`·`Bash(o context *)`, Codex `--add-dir`(카드 우편함만), agy의 인자 없는 터미널 카드, 권한 우회 옵션 없음)은 `crates/o-core/tests/{providers,agents,runner}.rs`가 고정한다. 총괄의 읽기 전용 실행·한 번만 실행·첨부 규칙·인증 환경 전달는 `crates/o-core/tests/{providers,lead}.rs`가, 일반 모드 승인(허용·거부·시간 초과·중지·가드 거부·자기 승인 차단·Codex 응답 매핑)과 YOLO 불변은 `lead/approvals.rs`·`tests/lead_approvals.rs`·`providers.rs`(`yolo_leads_ignore_the_approver`)·`o-cli/tests/agent_boundary.rs`가 고정한다.
+- 프로바이더 보안 동작(허용 도구 `Bash(o msg *)`·`Bash(o context *)`, Codex `--add-dir`(카드 우편함만), 권한 우회 옵션 없음)은 `crates/o-core/tests/{providers,agents,runner}.rs`가 고정한다. 총괄의 읽기 전용 실행·한 번만 실행·첨부 규칙·인증 환경 전달는 `crates/o-core/tests/{providers,lead}.rs`가, 일반 모드 승인(허용·거부·시간 초과·중지·가드 거부·자기 승인 차단·Codex 응답 매핑)과 YOLO 불변은 `lead/approvals.rs`·`tests/lead_approvals.rs`·`providers.rs`(`yolo_leads_ignore_the_approver`)·`o-cli/tests/agent_boundary.rs`가 고정한다.
 - `policy.rs`의 `LIMITS`, `crates/o-guard/src/rules.rs`의 규칙·허용 경로는 공용 경계다(ADR + 두 사람 승인).
 - `events.jsonl`의 이벤트 형식은 화면 계약이다(`src/core/events.ts`). 새 이벤트는 모르는 화면이 무시할 수 있게 더한다.
 - `o help`·명령 출력·종료 코드는 총괄 에이전트와 개발 서버가 읽는다. 구조를 바꿔도 그대로 둔다.

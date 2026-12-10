@@ -170,7 +170,7 @@ export type WorkspaceChanges = { workspace: string; note: string; baselineRunId?
 export interface Backend {
   kind: "tauri" | "dev" | "demo";
   /**
-   * Whether this backend can run the human-only terminal and `o agy` operations
+   * Whether this backend can run the human-only terminal operations
    * (ADR-0042): the Tauri commands and the demo can; the dev server cannot — a
    * local process can forge Origin, so it cannot tell a person from an agent.
    */
@@ -269,13 +269,9 @@ export interface Backend {
   /** The models a lead of this agent may name, from the CLI's own list (`o lead models`), cached a few minutes; rejects when the CLI could not list them. */
   leadModels(provider: AgentId, options?: { project?: string; refresh?: boolean }): Promise<{ provider: AgentId; models: LeadModel[]; checkedAt?: string | null; stale?: boolean; error?: string | null; workerAvailable?: boolean; unavailableReason?: string | null }>;
 
-  // Terminal agents (ADR-0042): `o agy` consent and `o term` sessions.
+  // Terminal sessions (ADR-0042): `o term`.
   // The screen shows the terminal's raw output; it never re-renders it as chat.
 
-  /** Antigravity worker consent and the always-shown policy notice (`o agy --json`). */
-  agyGet(): Promise<AgyReport>;
-  /** One setting change (`o agy --workers on|off …`, ADR-0055). */
-  agySet(change: AgyChange): Promise<AgyReport>;
   /** Opens a lead terminal for `provider` in `project` (and `thread`); the person types in it (`o term open`). */
   termOpen(request: TermOpenRequest): Promise<TermSession>;
   /** Every terminal session the host knows (`o term list --json`). */
@@ -397,23 +393,6 @@ export interface LeadDispatched {
   cards: string[];
   /** What the plan check wants said but does not block on (`o dispatch --json`; absent in older answers). */
   notices?: string[];
-}
-
-/** Antigravity worker consent as `o agy --json` reports it; `notice` is always shown with the switch (ADR-0042 §6). */
-export interface AgyReport {
-  workers: boolean;
-  /** When workers were last turned on; null while off or never switched (on by default, ADR-0055). */
-  acknowledgedAt: string | null;
-  /** A card's task paste waits for the person's "붙여넣기 승인" before it goes in (on by default). */
-  confirmPaste: boolean;
-  notice: { quotes: string[]; links: { label: string; url: string }[]; warning: string };
-}
-
-/** One `o agy` change; `ack` is accepted but no longer needed (ADR-0055). */
-export interface AgyChange {
-  workers?: boolean;
-  ack?: boolean;
-  confirmPaste?: boolean;
 }
 
 /** `o term open`: the CLI to run, the folder it runs in, and the lead thread it answers to. */

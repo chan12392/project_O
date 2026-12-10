@@ -1,7 +1,7 @@
-import type { AgentId, AgyReport, Backend, BillingReport, BudgetReport, BudgetState, GraphDeepResult, GraphLink, GraphNode, GraphSettings, GraphView, LeadModel, LeadProvider, ListedProject, ProjectList, ProviderBudget, RamReport, TermChunk, TermSession, TokenCounts, TokenGroup, DreamDoc, DreamChange, DreamGraph, DreamPage } from "./types.ts";
+import type { AgentId, Backend, BillingReport, BudgetReport, BudgetState, GraphDeepResult, GraphLink, GraphNode, GraphSettings, GraphView, LeadModel, LeadProvider, ListedProject, ProjectList, ProviderBudget, RamReport, TermChunk, TermSession, TokenCounts, TokenGroup, DreamDoc, DreamChange, DreamGraph, DreamPage } from "./types.ts";
 import { LEAD_TAB_MAX, type LeadShow, type LeadTab } from "../../../../src/core/lead.ts";
 import { folderKey, sameFolder } from "../../../../src/core/projects.ts";
-import { agyApply, b64ToBytes, bytesToB64, type AgyState } from "../../../../src/core/terminal.ts";
+import { b64ToBytes, bytesToB64 } from "../../../../src/core/terminal.ts";
 import { DESKTOP_UPDATES_ONLY, NO_UPDATE_STATUS } from "../updates.ts";
 
 /** The preview's budget: Codex a little ahead of the day, Antigravity spending fast, Claude unread; all "off" while switched off. */
@@ -47,22 +47,6 @@ let demoEnabled = true;
 const demoRam: RamReport = { enabled: true, percent: 70, used: 58 };
 const demoBilling: BillingReport = { mode: "warn" };
 const demoFallback: import("./types.ts").FallbackSettings = { enabled: false, target: null };
-
-/** The preview's Antigravity consent (ADR-0042): the policy text the contract fixes, and the same ack rule `o agy` applies. */
-const AGY_NOTICE: AgyReport["notice"] = {
-  quotes: [
-    "Using third-party software, tools, or services to access Antigravity is a violation of our Terms of Service and severely degrades the experience for legitimate product users.",
-    "Such actions can result in suspension or termination of your account.",
-    "Wrapping `agy` inside third-party coding agents or applications, or automating account rotation, is not supported under consumer plans.",
-  ],
-  links: [
-    { label: "Antigravity FAQ", url: "https://antigravity.google/docs/faq" },
-    { label: "Antigravity 약관", url: "https://antigravity.google/terms" },
-  ],
-  warning: "O가 agy 터미널에 글을 자동으로 넣는 것은 제3자 앱이 agy를 다루는 것으로 볼 수 있습니다. 계정 정지·해지의 위험은 이 PC에 로그인한 Google 계정이 집니다. 기업 계약은 조건이 다를 수 있습니다.",
-};
-let demoAgy: AgyState = { workers: true, acknowledgedAt: null, confirmPaste: true };
-const agyReport = (): AgyReport => ({ ...demoAgy, notice: AGY_NOTICE });
 
 /** A fake terminal session for the preview: it prints a short banner and echoes what is typed. */
 interface DemoTerm {
@@ -445,13 +429,6 @@ export const demoBackend: Backend = {
   leadAnswerApproval: async () => { throw new Error("미리보기에서는 답변을 보낼 수 없습니다"); },
   leadStopAll: async () => ({ stopped: 0 }),
   leadModels: async (provider) => ({ provider, models: provider in DEMO_MODELS ? DEMO_MODELS[provider as LeadProvider] : [], stale: true, error: "데모 목록입니다. 실제 CLI에서 조회하지 않았습니다." }),
-  agyGet: async () => agyReport(),
-  agySet: async (change) => {
-    const next = agyApply(demoAgy, change, new Date().toISOString());
-    if (typeof next === "string") throw new Error(next);
-    demoAgy = next;
-    return agyReport();
-  },
   termOpen: async (request) => {
     const session: TermSession = {
       id: `t-demo-${String(++demoTermSeq).padStart(4, "0")}`,

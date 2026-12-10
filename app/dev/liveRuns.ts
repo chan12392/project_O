@@ -678,10 +678,6 @@ export function liveRuns(): Plugin {
             })();
             return;
           }
-        // Antigravity state is read-only here: a local process can forge Origin, so the
-        // dev server cannot tell a person from an agent (ADR-0042 구현 메모). `o agy`
-        // changes run through the Tauri command or `o` itself.
-        if (req.method === "GET" && path === "/agy") return void o(["agy", "--json"]).then((out) => send(res, 200, out), error(res));
         if (path === "/term" || path?.startsWith("/term/")) {
           return void term(req, res, path, query).then((handled) => (handled ? undefined : next()), error(res));
         }

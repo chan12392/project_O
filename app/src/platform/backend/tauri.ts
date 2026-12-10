@@ -1,4 +1,4 @@
-import type { ActionResult, AgentStatus, AgyReport, Backend, BudgetReport, GraphDeepResult, GraphSettings, GraphView, Invoke, LeadAttachment, LeadDispatched, LeadEvent, LeadModel, LeadProvider, LeadShow, ProjectCheck, ProjectList, ReviewStarted, TermChunk, TermSession, TokenReport, DreamDoc, DreamChange, DreamGraph, DreamInput, DreamList, DreamPage } from "./types.ts";
+import type { ActionResult, AgentStatus, Backend, BudgetReport, GraphDeepResult, GraphSettings, GraphView, Invoke, LeadAttachment, LeadDispatched, LeadEvent, LeadModel, LeadProvider, LeadShow, ProjectCheck, ProjectList, ReviewStarted, TermChunk, TermSession, TokenReport, DreamDoc, DreamChange, DreamGraph, DreamInput, DreamList, DreamPage } from "./types.ts";
 import type { About, UpdateCheck, UpdateRelease, UpdateStatus } from "../updates.ts";
 
 /** Raised when the desktop app did not open a link; `shell/LinkNotice.tsx` shows it (also raised by app/src-tauri/src/commands/window.rs). */
@@ -94,8 +94,6 @@ export function tauriBackend(invoke: Invoke): Backend {
   leadAnswerApproval: (runId, messageId, text) => invoke("lead_answer_approval", { runId, messageId, text }) as Promise<{ id: string }>,
     leadStopAll: (project) => invoke("lead_stop_all", { project }) as Promise<{ stopped: number }>,
     leadModels: (provider, options) => invoke("lead_models", { provider, ...options }) as ReturnType<Backend["leadModels"]>,
-    agyGet: () => invoke("agy_get") as Promise<AgyReport>,
-    agySet: (change) => invoke("agy_set", { workers: change.workers ?? null, ack: change.ack ?? null, confirmPaste: change.confirmPaste ?? null }) as Promise<AgyReport>,
     termOpen: (request) => invoke("term_open", { provider: request.provider, project: request.project, thread: request.thread ?? null, cols: request.cols ?? null, rows: request.rows ?? null }) as Promise<TermSession>,
     termList: () => invoke("term_list") as Promise<TermSession[]>,
     termRead: (id, offset) => invoke("term_read", { id, offset }) as Promise<TermChunk>,

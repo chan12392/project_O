@@ -1,6 +1,6 @@
 # 제품 목표와 현재 상태
 
-> 2026-11-11 갱신: Antigravity의 창 없는 실행·예약 실행·자동 조회는 공급자 정책에 따라 보류 상태를 유지한다([ADR-0020](decisions/0020-antigravity-policy.md)). 다만 [ADR-0042 §3](decisions/0042-terminal-agents.md)에 따라 총괄은 사람이 직접 쓰는 터미널로, 작업 에이전트는 기본 켜짐으로 터미널 카드로 실행한다(2026-12-11, [ADR-0055](decisions/0055-antigravity-workers-on-by-default.md)).
+> 2026-12-11 갱신: Antigravity 제한이 풀려 다른 에이전트와 같이 창 없는 카드·총괄·예약 실행·자동 조회를 쓴다([ADR-0055](decisions/0055-antigravity-parity.md)). 공식 터미널 화면은 총괄로 따로 쓸 수 있다([ADR-0042 §1](decisions/0042-terminal-agents.md)).
 
 > 2026-12-10 ADR-0052: project_O 프로필(`--profile`·`--clean`, `o agents doctor|login|setup`)을 없앴다. 모든 실행은 각 CLI의 평소 설정을 쓰며, 아래의 깨끗한 프로필·Codex 샌드박스 점검 서술은 그 이전 기록이다([ADR-0052](decisions/0052-remove-project-o-profile.md)).
 
@@ -36,7 +36,7 @@
 
 현재 있는 것:
 
-- **5개 프로바이더 연결**: `crates/o-core/src/run/plan.rs`, `crates/o-core/src/providers/{mod,claude,codex,opencode,devin,agy}.rs`에 Claude·Codex·OpenCode·Devin·Antigravity(동의 후 터미널 카드)가 등록돼 있으며 단일·복수 프로바이더 계획을 모두 실행할 수 있다.
+- **5개 프로바이더 연결**: `crates/o-core/src/run/plan.rs`, `crates/o-core/src/providers/{mod,claude,codex,opencode,devin,agy}.rs`에 Claude·Codex·OpenCode·Devin·Antigravity가 등록돼 있으며 단일·복수 프로바이더 계획을 모두 실행할 수 있다.
 - **사무실·대시보드·분할 화면 시각화**:
   - `app/src/features/office/Office.tsx`: 선택한 실행의 총괄(또는 세션 메인 대화)과 카드(또는 서브에이전트)를 캐릭터로 표시하고 상태에 따라 책상·복도·휴게 공간으로 배치한다. 7장 이상이면 요약 줄(`CardSummary`)로 접어 표시한다.
   - `app/src/features/work/{WorkDashboard,AgentPanes}.tsx`, `src/core/panes.ts`: 작업 흐름·활동·토큰 카드와 1·2·4칸 팀 분할 화면을 제공한다.
@@ -64,7 +64,7 @@
   - `nextUp`: 미응답 총괄 질문·승인 요청(취소된 메시지 제외, `--reply-to` 매칭), 완료 카드의 PR 링크, 24시간 내 완료 실행, 대기 카드, 실패·중지·한도·10분 이상 무응답(`SILENT_MS`) 카드를 분류한다.
   - `recommend`: 멈춘 작업(실패·무응답·한도·중지) → 미응답 질문 → 검토 대기 PR(같은 PR을 보고한 여러 카드는 하나로 묶음) → `IDLE_DAYS=3`일 이상 손대지 않은 미완료 프로젝트 순으로 한 줄 이유와 함께 최대 5건을 추천한다.
 - **프로젝트 등록과 격리**: `crates/o-core/src/projects.rs`([ADR-0009](decisions/0009-project-registry.md)), `app/src/data/projects.ts`가 프로젝트 루트와 등록 폴더(`projects.json`) 기준으로 실행·세션·총괄 대화를 묶는다. 읽기 전용 Claude Code 세션 티켓에는 O 명령을 내지 않는다(`src/core/attention.ts`의 `needsAction`·`ticketCommand`).
-- **티켓 조작과 후속 지시 경로**: 티켓에서 기록·대화 열기, PR 외부 링크, 답할 티켓의 답장 명령(`o msg send ... --reply-to`)·무응답 티켓의 중지 명령(`o stop`) 복사, 처리 표시를 지원한다. 기존 카드 세션·작업 폴더를 이어가는 후속 지시는 `o followup <runId> <cardId>`(`crates/o-cli/src/commands/followup.rs`, `crates/o-core/src/run/followup.rs`, [ADR-0022](decisions/0022-agent-session-continuations.md))와, "기록 열기"로 들어간 카드 기록 화면의 입력창(`app/src/features/chat/CardTranscript.tsx`; Antigravity 터미널 카드와 외부 세션은 제외)으로 보낼 수 있다.
+- **티켓 조작과 후속 지시 경로**: 티켓에서 기록·대화 열기, PR 외부 링크, 답할 티켓의 답장 명령(`o msg send ... --reply-to`)·무응답 티켓의 중지 명령(`o stop`) 복사, 처리 표시를 지원한다. 기존 카드 세션·작업 폴더를 이어가는 후속 지시는 `o followup <runId> <cardId>`(`crates/o-cli/src/commands/followup.rs`, `crates/o-core/src/run/followup.rs`, [ADR-0022](decisions/0022-agent-session-continuations.md))와, "기록 열기"로 들어간 카드 기록 화면의 입력창(`app/src/features/chat/CardTranscript.tsx`; 외부 세션은 제외)으로 보낼 수 있다.
 
 남은 것:
 
@@ -105,7 +105,7 @@
   - 로컬 하루(자정~자정, 주간 초기화가 먼저 오면 그 시각까지) 동안 주간 한도의 12·13(기본)·14%를 하루 예산으로 배분한다(`o budget --percent 12|13|14`, 기본 켜짐, `--on|--off`).
   - 남은 예산 비율(`remaining_share`)과 남은 시간 비율(`time_share`)을 비교해 속도가 빠르면 `Behind`(1단계 낮춤), 매우 빠르면 `FarBehind`(2단계 낮춤, 최저 `low`, 상향 없음)으로 카드 시작 직전 effort를 조정하고 `card.budget` 이벤트를 남긴다. 예산 초과(`Over`) 시 새 카드를 `daily-budget`으로 거부한다.
   - `o.db`의 `usage_snapshots`에 스냅샷을 쌓고, 자정 전 기록 부재와 당일 주간 초기화 전환도 처리한다(`budget::group_spend`).
-- **구독 창 조회·수집 범위**: `crates/o-core/src/usage/probe.rs`와 `crates/o-core/src/providers/`에서 Codex는 `usage_windows`로 조회(실행 프로필 로그인 기준, 10분 초과 시 `refresh_if_stale`)하고, Claude는 실행 스트림 `quota` 이벤트로 수집한다. Antigravity 자동 조회는 보류돼 `agy::Agy::usage_windows`가 `Err(AGY_UNAVAILABLE)`를 반환하며 `daily_budget()`은 `false`다([ADR-0020](decisions/0020-antigravity-policy.md)). OpenCode·Devin도 `daily_budget() == false`("예산 적용 안 됨")다.
+- **구독 창 조회·수집 범위**: `crates/o-core/src/usage/probe.rs`와 `crates/o-core/src/providers/`에서 Codex는 `usage_windows`로 조회(실행 프로필 로그인 기준, 10분 초과 시 `refresh_if_stale`)하고, Claude는 실행 스트림 `quota` 이벤트로 수집한다. Antigravity도 `usage_windows`로 조회하고 하루 예산을 적용한다([ADR-0055](decisions/0055-antigravity-parity.md)). OpenCode·Devin도 `daily_budget() == false`("예산 적용 안 됨")다.
 - **동시 실행 상한·카드 수 정책·과금 보호**: `crates/o-core/src/policy.rs`의 `LIMITS`는 계획당 8장, 전체 동시 6개, Claude·Codex 각 3개, Agy·OpenCode·Devin 각 2개이며 날짜별 카드 수 상한은 없다([ADR-0045](decisions/0045-sidebar-view-and-card-count.md)). RAM 상태 확인 `o ram`(`crates/o-cli/src/commands/ram.rs`)과 API 과금 모드 `o billing --warn|--subscription`(`crates/o-core/src/agents/billing.rs`, [ADR-0035](decisions/0035-api-key-env-pass-through.md))이 있다.
 - **하위 에이전트 사용량 정산과 구독 한도 자동 전환**([ADR-0044](decisions/0044-usage-accounting-and-model-selection.md)):
   - `crates/o-core/src/usage/{accounting,codex_tree,reconcile}.rs`, `o tokens reconcile`로 Claude `modelUsage` 전체 트리와 Codex `CODEX_HOME` 자식 세션 사용량을 정산 이벤트(`card.usage.settled`, `lead.usage.settled`)로 기록·보정한다.
@@ -157,7 +157,7 @@
 - **병렬 실행·격리·안정성·예약·YOLO**:
   - `o dispatch`와 `o lead dispatch`가 카드별 분리 작업 폴더(`crates/o-core/src/run/workspaces.rs`, Git worktree·`depends_on` 코드 인계·공용 `CARGO_TARGET_DIR` 캐시·종료 후 빌드 산출물 정리, [ADR-0025](decisions/0025-parallel-handoff.md), [ADR-0047](decisions/0047-branch-grouped-workspaces.md)), 자원 예약(`run/leases.rs`), 죽은 실행기 자동 정리·Windows Job Object(`run/job_watch.rs`, `o resources`, [ADR-0039](decisions/0039-dead-runner-cleanup.md)), 승인 입력 불변 전달(`run/input.rs`, [ADR-0049](decisions/0049-approved-execution-input.md))을 수행한다.
   - YOLO 모드와 자동 실행 한도(`run/yolo.rs`, `o yolo`, [ADR-0014](decisions/0014-yolo-mode.md)), Windows 예약 실행(`crates/o-core/src/schedule.rs`, `o schedule`, [ADR-0019](decisions/0019-navigation-images-schedules.md)), 공식 CLI 설치·로그인·모델 목록(`crates/o-core/src/agents/`, `providers/models.rs`)이 연결돼 있다.
-- **터미널 에이전트**([ADR-0042](decisions/0042-terminal-agents.md)): `crates/o-core/src/term/mod.rs`, `o term`, `o agy`, `app/src/features/terminal/`이 Antigravity 총괄 터미널(계획 파일 감시)과 동의 후 터미널 카드 실행을 제공한다.
+- **터미널 에이전트**([ADR-0042](decisions/0042-terminal-agents.md)): `crates/o-core/src/term/mod.rs`, `o term`, `app/src/features/terminal/`이 Antigravity 총괄 터미널(계획 파일 감시)을 제공한다.
 
 남은 것:
 

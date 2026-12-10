@@ -8,7 +8,6 @@
 
 mod about;
 mod agents;
-mod agy;
 mod graph;
 mod lead;
 mod images;
@@ -51,8 +50,6 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         usage::billing_set,
         usage::fallback_get,
         usage::fallback_set,
-        agy::agy_get,
-        agy::agy_set,
         usage::yolo_get,
         usage::yolo_set,
         agents::agents_status,

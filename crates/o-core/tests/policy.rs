@@ -19,7 +19,6 @@ fn ctx() -> PolicyContext {
         o_home: "C:/Users/me/AppData/Local/project_O".into(),
         user_home: "C:/Users/me".into(),
         resolve: Box::new(|p: &str| p.to_string()),
-        agy_workers_allowed: false,
     }
 }
 
@@ -178,14 +177,8 @@ fn unknown_providers_are_refused() {
 }
 
 #[test]
-fn antigravity_requires_the_worker_setting() {
-    use o_core::policy::check_plan_in;
-    let checked = check_plan_in(&plan(vec![code_card(), design_card()]), &ctx());
-    assert!(checked.plan.is_none());
-    assert!(checked.violations.iter().any(|v| v.rule == "provider-terms" && v.card_id.as_deref() == Some("design") && v.message.contains("o agy --workers on")));
-    let mut enabled = ctx();
-    enabled.agy_workers_allowed = true;
-    assert!(check_plan_in(&plan(vec![code_card(), design_card()]), &enabled).plan.is_some());
+fn antigravity_cards_pass_like_the_others() {
+    assert!(check_plan(&plan(vec![code_card(), design_card()]), &ctx()).plan.is_some());
 }
 
 #[test]
@@ -321,23 +314,12 @@ fn devin_card() -> Value {
 }
 
 #[test]
-fn terminal_model_and_effort_are_notices() {
-    use o_core::policy::check_plan_in;
-    let mut context = ctx();
-    context.agy_workers_allowed = true;
-    let checked = check_plan_in(&plan(vec![design_card()]), &context);
-    assert!(checked.plan.is_some(), "{:?}", checked.violations);
-    assert_eq!(checked.notices, ["터미널 카드는 model·effort를 적용하지 않습니다(CLI의 현재 설정으로 실행)"]);
-}
-
-#[test]
 fn devin_cards_pass_without_a_profile_notice() {
     // ADR-0052: every card runs with the person's own setup, Devin's included, so no notice.
-    use o_core::policy::check_plan_in;
-    let checked = check_plan_in(&plan(vec![code_card(), devin_card()]), &ctx());
+    let checked = check_plan(&plan(vec![code_card(), devin_card()]), &ctx());
     assert!(checked.plan.is_some());
     assert!(checked.notices.is_empty(), "{:?}", checked.notices);
-    assert!(has(&check_plan_in(&plan(vec![with(devin_card(), "effort", json!("ultra"))]), &ctx()), "plan-shape"));
+    assert!(has(&check_plan(&plan(vec![with(devin_card(), "effort", json!("ultra"))]), &ctx()), "plan-shape"));
     assert!(check_plan(&plan(vec![devin_card()]), &ctx()).plan.is_some());
 }
 

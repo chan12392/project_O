@@ -212,7 +212,10 @@ export function termWriteQueueEnd(sessionId: string): void {
   else endedQueues.add(sessionId);
 }
 
-/** The composer's agent menu (ADR-0042): chat leads that can lead now, Antigravity as a terminal lead once installed, Devin not yet. */
+/** The composer's agent menu (ADR-0042, ADR-0055): chat leads that can lead now (Antigravity among them), Antigravity's official terminal as an extra pick once installed, Devin not yet. */
+/** The composer menu's value for Antigravity's official terminal (the chat lead is plain "agy"). */
+export const AGY_TERMINAL = "agy-terminal";
+
 export function composerAgentChoices(agents: readonly AgentStatusLike[]): { value: string; label: string; disabled: boolean; hint?: string }[] {
   const usable = agents.filter(canLead).map((a) => a.id);
   const status = (id: string) => agents.find((a) => a.id === id);
@@ -224,16 +227,13 @@ export function composerAgentChoices(agents: readonly AgentStatusLike[]): { valu
     return undefined;
   };
   return [
-    ...LEAD_PROVIDERS.map((id) =>
-      id === "agy"
-        ? {
-            value: id,
-            label: `${LEAD_NAME[id]} · 터미널`,
-            disabled: !status(id)?.installed,
-            hint: status(id)?.installed ? "공식 터미널 화면에서 직접 대화합니다" : hint(id),
-          }
-        : { value: id, label: LEAD_NAME[id], disabled: !usable.includes(id), hint: hint(id) },
-    ),
+    ...LEAD_PROVIDERS.map((id) => ({ value: id, label: LEAD_NAME[id], disabled: !usable.includes(id), hint: hint(id) })),
+    {
+      value: AGY_TERMINAL,
+      label: `${LEAD_NAME.agy} · 터미널`,
+      disabled: !status("agy")?.installed,
+      hint: status("agy")?.installed ? "공식 터미널 화면에서 직접 대화합니다" : hint("agy"),
+    },
     { value: "devin", label: "Devin", disabled: true, hint: "총괄은 아직 지원하지 않음" },
   ];
 }
@@ -286,28 +286,6 @@ export function terminalPicker(): (pick: TerminalPick) => Promise<string | undef
     }
     return opened && newest.get(key) === mine && shown() ? opened : undefined;
   };
-}
-
-/** The Antigravity settings a report keeps, beside the always-shown `notice`. */
-export interface AgyState {
-  workers: boolean;
-  acknowledgedAt: string | null;
-  confirmPaste: boolean;
-}
-
-/**
- * One `o agy` change (ADR-0042, ADR-0055): workers are on by default and switch
- * freely; `acknowledgedAt` is when they were last turned on (null while off).
- * Returns the new state.
- */
-export function agyApply(state: AgyState, change: { workers?: boolean; ack?: boolean; confirmPaste?: boolean }, now: string): AgyState | string {
-  const next = { ...state };
-  if (change.workers !== undefined) {
-    next.workers = change.workers;
-    next.acknowledgedAt = change.workers ? now : null;
-  }
-  if (change.confirmPaste !== undefined) next.confirmPaste = change.confirmPaste;
-  return next;
 }
 
 /** The plans folder a lead terminal watches: `<home-as-X>-lead/<threadId>/plans/` (ADR-0042 §6). */

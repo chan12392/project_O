@@ -359,7 +359,6 @@ pub fn check_request(home: &Path, req: &SendRequest) -> Result<(), String> {
         if req.fresh { return Err("대화 지정과 새 대화를 함께 요청할 수 없습니다".into()); }
         if !is_open(home, req.project, thread) { return Err("이 프로젝트의 열린 총괄 대화가 아닙니다".into()); }
     }
-    if req.provider == ProviderId::Agy { return Err(crate::policy::AGY_UNAVAILABLE.into()); }
     let provider = providers::get(req.provider);
     if provider.lead_efforts().is_empty() {
         return Err(format!("{}는 총괄로 쓸 수 없습니다 (읽기 전용 실행과 이어 말하기를 보장하지 못함)", req.provider));

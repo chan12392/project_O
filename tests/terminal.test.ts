@@ -6,9 +6,9 @@ import { term } from "../app/dev/liveRuns.ts";
 import { devBackend } from "../app/src/platform/backend/dev.ts";
 import { leadItems, type LeadEvent } from "../src/core/lead.ts";
 import {
-  agyApply,
   b64ToBytes,
   bytesToB64,
+  AGY_TERMINAL,
   composerAgentChoices,
   nextOffset,
   planGuideText,
@@ -22,7 +22,6 @@ import {
   termWriteQueueEnd,
   termWriteQueueFor,
   terminalPicker,
-  type AgyState,
   type TermSession,
 } from "../src/core/terminal.ts";
 
@@ -109,34 +108,22 @@ test("base64 helpers round-trip bytes including non-ASCII", () => {
   assert.equal(bytesToB64(b64ToBytes("aGk=")), "aGk=");
 });
 
-test("composerAgentChoices lists Antigravity as the terminal lead, not a chat lead", () => {
+test("composerAgentChoices lists Antigravity as a chat lead and its terminal as an extra pick", () => {
   const agents = [
     { id: "claude", installed: true, loggedIn: true },
     { id: "codex", installed: true, loggedIn: false },
     { id: "agy", installed: true, loggedIn: true },
   ];
   const choices = composerAgentChoices(agents);
-  const agy = choices.find((c) => c.value === "agy");
-  assert.equal(agy?.label, "Antigravity · 터미널");
-  assert.equal(agy?.disabled, false);
+  assert.equal(choices.find((c) => c.value === "agy")?.label, "Antigravity");
+  assert.equal(choices.find((c) => c.value === "agy")?.disabled, false);
+  assert.equal(choices.find((c) => c.value === AGY_TERMINAL)?.label, "Antigravity · 터미널");
   assert.ok(choices.find((c) => c.value === "claude")?.disabled === false);
   assert.ok(choices.find((c) => c.value === "codex")?.disabled === true);
   assert.ok(choices.find((c) => c.value === "devin")?.disabled === true);
-  // Installed but logged out: the terminal is still offered (the person logs in inside it).
-  const uninstalled = composerAgentChoices([{ id: "agy", installed: false, loggedIn: null }]).find((c) => c.value === "agy");
+  const uninstalled = composerAgentChoices([{ id: "agy", installed: false, loggedIn: null }]).find((c) => c.value === AGY_TERMINAL);
   assert.equal(uninstalled?.disabled, true);
   assert.match(uninstalled?.hint ?? "", /설치되지 않았습니다/);
-});
-
-test("agyApply switches workers without an acknowledgement step (ADR-0055)", () => {
-  const off: AgyState = { workers: false, acknowledgedAt: null, confirmPaste: true };
-  const on = agyApply(off, { workers: true }, "2026-01-01T00:00:00.000Z");
-  assert.deepEqual(on, { workers: true, acknowledgedAt: "2026-01-01T00:00:00.000Z", confirmPaste: true });
-  // Turning off forgets when they were turned on.
-  const back = agyApply(on as AgyState, { workers: false }, "2026-01-02T00:00:00.000Z");
-  assert.deepEqual(back, { workers: false, acknowledgedAt: null, confirmPaste: true });
-  // confirmPaste changes alone leave workers as they are.
-  assert.deepEqual(agyApply(off, { confirmPaste: false }, "t"), { workers: false, acknowledgedAt: null, confirmPaste: false });
 });
 
 test("plansFolder names the <home>-lead sibling folder", () => {
@@ -288,7 +275,6 @@ test("the dev server no longer offers the human-only term POSTs", async () => {
 test("the dev backend cannot drive terminals and says so", async () => {
   assert.equal(devBackend.canDriveTerminals, false);
   const sentence = new RegExp(TERM_DESKTOP_ONLY.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  await assert.rejects(devBackend.agySet({ workers: false }), sentence);
   await assert.rejects(devBackend.termOpen({ provider: "agy", project: "C:\\work" }), sentence);
   await assert.rejects(devBackend.termWrite("t-1", "aGk="), sentence);
   await assert.rejects(devBackend.termPaste("t-1"), sentence);

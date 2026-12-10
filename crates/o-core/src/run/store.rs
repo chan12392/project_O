@@ -402,7 +402,6 @@ pub fn policy_context(home: &Path, now: DateTime<Utc>) -> io::Result<PolicyConte
         o_home: home.to_string_lossy().into_owned(),
         user_home: user_home().to_string_lossy().into_owned(),
         resolve: Box::new(resolved_path),
-        agy_workers_allowed: crate::agents::agy::workers_allowed(home),
     })
 }
 

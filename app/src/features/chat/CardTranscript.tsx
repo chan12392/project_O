@@ -60,7 +60,7 @@ export function CardTranscript({ card, run, names, api, onFollowup, composer }: 
   const { sessions: termSessions } = useTermSessions(api, Boolean(api));
   const termSession = sessionForCard(termSessions, run.runId, card.id);
   // Where follow-ups can't go, one line says why instead of a disabled input.
-  const readOnly = card.provider === "agy" ? "터미널 카드는 후속 지시를 받지 않습니다" : run.runId.startsWith("session-") ? "외부 세션은 기록만 볼 수 있습니다" : undefined;
+  const readOnly = run.runId.startsWith("session-") ? "외부 세션은 기록만 볼 수 있습니다" : undefined;
   return (
     <ImageScope.Provider value={{ project: run.project, run: run.runId, card: card.id }}><div className="flex min-h-0 flex-1 flex-col bg-chat-canvas">
       <header className="flex min-w-0 shrink-0 items-center gap-3 border-b px-6 py-2.5">

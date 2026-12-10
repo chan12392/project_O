@@ -25,7 +25,6 @@ pub fn validate(settings: &Settings) -> Result<(), String> {
     if settings.enabled && settings.target.is_none() { return Err("대체 에이전트와 모델을 선택하세요".into()); }
     if let Some(target) = &settings.target {
         if !crate::policy::is_model_id(&target.model) { return Err("대체 모델 ID를 명시해야 합니다".into()); }
-        if crate::providers::get(target.provider).terminal_card() { return Err("터미널 카드는 자동 전환을 지원하지 않습니다".into()); }
     }
     Ok(())
 }
@@ -35,7 +34,7 @@ pub fn read(home: &Path) -> Settings {
 }
 
 pub fn write(home: &Path, settings: Settings) -> Result<Settings, String> {
-    if crate::agents::agy::inside_agent() { return Err("자동 전환 설정은 사용자가 직접 바꿔야 합니다".into()); }
+    if crate::agents::inside_agent() { return Err("자동 전환 설정은 사용자가 직접 바꿔야 합니다".into()); }
     validate(&settings)?;
     let value = serde_json::to_value(&settings).map_err(|e| e.to_string())?;
     budget::write_setting(home, KEY, value)?;
@@ -74,7 +73,6 @@ pub fn select(settings: &Settings, from: ProviderId, effort: Option<&str>, lead:
     if let Some(effort) = effort {
         if !provider.lead_efforts().contains(&effort) { return Err(format!("대체 에이전트가 원래 effort {effort}를 지원하지 않습니다")); }
     }
-    if provider.terminal_card() { return Err("터미널 카드는 자동 전환할 수 없습니다".into()); }
     Ok(Some(target.clone()))
 }
 
@@ -100,7 +98,7 @@ pub fn prepare(home: &Path, from: ProviderId, effort: Option<&str>, lead: bool, 
 /// Dispatch checks the effective providers but keeps the person's approved plan unchanged.
 pub fn check_plan(home: &Path, input: &serde_json::Value, ctx: &crate::policy::PolicyContext) -> crate::policy::Checked {
     use crate::{policy::{self, Violation}, run::plan::Plan};
-    let mut checked = policy::check_plan_in(input, ctx);
+    let mut checked = policy::check_plan(input, ctx);
     if checked.plan.is_some() || !read(home).enabled || checked.violations.iter().any(|v| v.rule != "provider-cooldown") {
         return checked;
     }
@@ -110,7 +108,7 @@ pub fn check_plan(home: &Path, input: &serde_json::Value, ctx: &crate::policy::P
     let mut notices = Vec::new();
     for card in &mut effective.cards {
         if !checked.violations.iter().any(|v| v.card_id.as_deref() == Some(&card.id)) { continue; }
-        if crate::providers::get(card.provider).terminal_card() || !confirmed(home, card.provider).unwrap_or(false) {
+        if !confirmed(home, card.provider).unwrap_or(false) {
             return checked;
         }
         match prepare(home, card.provider, card.effort.as_deref(), false, Path::new(&plan.project)) {
@@ -127,7 +125,7 @@ pub fn check_plan(home: &Path, input: &serde_json::Value, ctx: &crate::policy::P
             }
         }
     }
-    let candidate = policy::check_plan_in(&serde_json::to_value(effective).expect("plan serialization"), ctx);
+    let candidate = policy::check_plan(&serde_json::to_value(effective).expect("plan serialization"), ctx);
     checked.notices.extend(candidate.notices);
     if candidate.plan.is_none() {
         checked.violations.extend(candidate.violations);

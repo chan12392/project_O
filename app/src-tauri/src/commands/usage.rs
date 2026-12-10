@@ -16,7 +16,7 @@ pub async fn resource_leases() -> Result<Vec<store::ResourceLease>, String> {
 
 #[tauri::command]
 pub async fn resource_recover(id: String, confirm_exited: bool) -> Result<(), String> {
-    if confirm_exited && o_core::agents::agy::inside_agent() {
+    if confirm_exited && o_core::agents::inside_agent() {
         return Err("에이전트 안에서는 직접 확인 후 복구할 수 없습니다. 사용자가 실행해 주세요".into());
     }
     let id = id.parse::<i64>().ok().filter(|id| *id > 0).ok_or("예약 ID가 올바르지 않습니다")?;
