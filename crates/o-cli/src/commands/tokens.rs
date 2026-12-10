@@ -1,5 +1,5 @@
 //! `o tokens` (ADR-0005): the token report that compares the default harness
-//! with clean agents plus the shared session context.
+//! with the shared session context (runs marked `clean` are pre-ADR-0052 project_O profile runs).
 
 use std::path::Path;
 
@@ -116,8 +116,8 @@ fn print_report(report: &Report) {
         let mode = match (run.clean, run.context) {
             (false, false) => "기본",
             (false, true) => "기본+공유",
-            (true, false) => "깨끗",
-            (true, true) => "깨끗+공유",
+            (true, false) => "옛 프로필",
+            (true, true) => "옛 프로필+공유",
         };
         let partial = if run.incomplete_cards.is_empty() { "" } else { " (일부 누락 또는 불명 포함)" };
         println!("  {}  {} {}  합계 {}{partial}", run.run_id, left(mode, 10), run.title, n(run.tokens.total));
@@ -190,7 +190,7 @@ fn print_compare(report: &Report) {
         row(&format!("{provider} 카드당 합계"), &per);
     }
     if a.is_none() || b.is_none() {
-        println!("\n한쪽 기록이 없습니다. 같은 계획을 o dispatch --no-context 와 o dispatch --clean 으로 한 번씩 실행하세요 (docs/token-benchmark.md).");
+        println!("\n한쪽 기록이 없습니다. 비교할 project_O 프로필 실행은 ADR-0052 이전 기록에만 있습니다(--clean 삭제). 같은 계획을 o dispatch 와 o dispatch --no-context 로 한 번씩 실행해 비교할 수 있습니다.");
     }
     let others: Vec<String> = report.groups.iter().filter(|g| g.key != "normal" && g.key != "clean+context").map(|g| format!("{} 카드 {}", g.label, g.cards)).collect();
     if !others.is_empty() {

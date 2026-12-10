@@ -1,5 +1,7 @@
 # 토큰 절감 A/B 측정 실행안
 
+> 2026-12-10 ADR-0052: project_O 프로필(`--profile`·`--clean`, `o agents doctor|login|setup`)을 없앴다. 이 실행안의 프로필 축(`--profile own`/`project-o`)과 `o agents setup codex` 점검은 더 이상 실행할 수 없다. 남은 비교 축은 세션 공유 주입(`--no-context` 유무)이다([ADR-0052](decisions/0052-remove-project-o-profile.md)).
+
 기준: 2026-11-26, `origin/test_2` HEAD `291222b`.
 이 문서는 [GOALS.md](GOALS.md)의 중심 목표("깨끗한 에이전트 프로필 + 필요한 세션 공유 컨텍스트 주입")를 현재 구현된 `o` 명령만으로 공정하게 검증하기 위한 **실행안**이다. 실제 유료 모델 호출과 측정은 대표님이 성공 기준과 대상 계획을 확정한 뒤 진행한다.
 

@@ -1,6 +1,8 @@
 # ADR-0040: project_O 프로필의 Codex는 샌드박스 설정을 마칠 때까지 카드를 맡지 않는다
 
-- 상태: 채택. 같은 날 개정 1: 준비 상태의 근거를 설정 줄에서 실제 명령 점검 기록으로 바꿈(아래 "개정 1")
+> 대체됨([ADR-0052](0052-remove-project-o-profile.md)): project_O 프로필이 없어져 이 ADR 전체(샌드박스 점검, `sandbox-check.json`, `profile-not-ready`, "Codex 샌드박스 점검", `o agents setup codex`, 프로필 Codex의 `tmp` 폴더, 총괄 프롬프트의 준비 안내)가 더 이상 쓰이지 않는다. Codex 카드는 사람의 평소 Codex 설정으로 돈다.
+
+- 상태: 대체됨(ADR-0052). 이전: 채택. 같은 날 개정 1: 준비 상태의 근거를 설정 줄에서 실제 명령 점검 기록으로 바꿈(아래 "개정 1")
 - 날짜: 2026-11-10
 - 관련: [ADR-0013](0013-profile-and-budget-switches.md), [ADR-0014](0014-yolo-mode.md), [ADR-0015](0015-opencode.md)
 

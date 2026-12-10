@@ -38,6 +38,8 @@
 
 ### 3. Devin 카드의 환경 (C4)
 
+> 대체됨([ADR-0052](0052-remove-project-o-profile.md)): project_O 프로필이 없어져 Devin 카드도 다른 카드처럼 O가 물려받은 환경으로 돈다. 아래 환경 제한(`clean::own_home_environment`)과 안내는 없어졌다. 표의 C4도 같은 이유로 해당 없음이다.
+
 - Devin은 설정 폴더를 옮길 수 없어 평소 프로필로 도는 것은 그대로다(ADR-0016, ADR-0042 §5).
 - project_O 프로필 계획의 Devin 카드는 환경 변수를 전부 물려받지 않는다. 시스템 변수, 홈 폴더 위치(`USERPROFILE`·`HOME` 등), `XDG_`·`DEVIN_`·`WINDSURF_`로 시작하는 것, Devin의 인증 변수만 넘긴다(`clean::own_home_environment`). 안내문에 이 사실을 더한다.
 - Devin 카드를 project_O 프로필 계획에서 위반으로 거부하지는 않는다(지금 쓰는 흐름을 막지 않기 위해).

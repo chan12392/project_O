@@ -5,7 +5,7 @@ import { isLeadProvider, leadItems, type LeadItem } from "../../../../src/core/l
 import { EMPTY_ANSWER, answerText, askNotice, cardQuestions, foreignAskProjects, isComplete, leadRuns, ledRuns, pendingLeadAsk, toggle, type Answer, type PendingAsk } from "../../../../src/core/questions.ts";
 import type { RunView } from "../../../../src/core/snapshot.ts";
 import type { Backend } from "../../platform/backend/index.ts";
-import { settingsNow, useSettings } from "../../data/settings.ts";
+import { settingsNow } from "../../data/settings.ts";
 import type { LeadState } from "../../data/useLead.ts";
 import { errorText } from "../../lib/format.ts";
 import { BUTTON_PRIMARY, BUTTON_SECONDARY } from "../../ui/controls.tsx";
@@ -79,7 +79,6 @@ function useOtherLeads(api: Backend, projects: readonly string[]): ReadonlyMap<s
  * until it is asked for again ("답하기" in the thread) or a newer question comes.
  */
 export function QuestionDialog({ api, lead, runs, live }: { api: Backend; lead: LeadState; runs: readonly RunView[]; live: boolean }) {
-  const { clean } = useSettings();
   const leadAsk = live ? pendingLeadAsk(lead.items) : undefined;
   const owned = useOtherLeads(api, live ? foreignAskProjects(runs, lead.thread?.project) : []);
   const led = useMemo(() => ledRuns(runs, leadRuns(lead.items), owned), [runs, lead.items, owned]);
@@ -129,7 +128,7 @@ export function QuestionDialog({ api, lead, runs, live }: { api: Backend; lead: 
     if (!isLeadProvider(provider)) return back(new Error(`${provider}에게는 답을 보낼 수 없습니다`));
     const choice = lastChoice(lead.items);
     const same = choice?.provider === provider;
-    void lead.send({ provider, model: same ? choice.model : undefined, effort: same ? choice.effort : undefined, text, attachments: [], clean }).catch(back);
+    void lead.send({ provider, model: same ? choice.model : undefined, effort: same ? choice.effort : undefined, text, attachments: [] }).catch(back);
   };
 
   if (!shown) return null;

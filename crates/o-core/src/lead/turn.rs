@@ -15,7 +15,7 @@ pub(super) fn send_turn(home: &Path, req: &SendRequest, spawner: &Spawner, limit
     let blocked = store::cooldown_times(home).map_err(|e| e.to_string())?.get(&req.provider).and_then(|t| crate::sys::js::parse_time(t)).is_some_and(|t| t > Utc::now());
     let skipped = blocked && fallback::confirmed(home, req.provider).map_err(|e| e.to_string())?;
     let mut added = if skipped && worker.is_some() { Vec::new() } else if skipped {
-        let event = LeadEvent::User { at: now_iso(), text: req.text.into(), attachments: req.attach.iter().map(|path| files::import(home, &thread, path)).collect::<Result<Vec<_>, _>>()?, provider: req.provider, model: req.model.map(str::to_owned), effort: req.effort.map(str::to_owned), profile: Some(Profile::of_clean(req.clean.is_some())), yolo: req.yolo, origin: origin.map(|o| match o { Origin::Forwarded { .. } => ORIGIN_OVERALL, Origin::Review(_) => ORIGIN_REVIEW }.into()) };
+        let event = LeadEvent::User { at: now_iso(), text: req.text.into(), attachments: req.attach.iter().map(|path| files::import(home, &thread, path)).collect::<Result<Vec<_>, _>>()?, provider: req.provider, model: req.model.map(str::to_owned), effort: req.effort.map(str::to_owned), yolo: req.yolo, origin: origin.map(|o| match o { Origin::Forwarded { .. } => ORIGIN_OVERALL, Origin::Review(_) => ORIGIN_REVIEW }.into()) };
         append(home, &thread, &event).map_err(|e| e.to_string())?;
         vec![event]
     }
@@ -27,7 +27,7 @@ pub(super) fn send_turn(home: &Path, req: &SendRequest, spawner: &Spawner, limit
         if !fallback::confirmed(home, req.provider).map_err(|e| e.to_string())? { return Ok(None); }
         if !skipped && !added.iter().any(|e| matches!(e, LeadEvent::SubscriptionLimit { safe_handoff: true, .. })) { return Err("외부 실행 또는 프로세스 종료 상태가 불명확해 자동으로 이어갈 수 없습니다".into()); }
         if running_path(home, &thread).exists() { return Err("원래 총괄 프로세스의 종료를 확인하지 못했습니다".into()); }
-        let Some(target) = fallback::prepare(home, req.provider, req.effort, true, req.clean, Path::new(req.project))? else { return Ok(None) };
+        let Some(target) = fallback::prepare(home, req.provider, req.effort, true, Path::new(req.project))? else { return Ok(None) };
         let last = added.iter().rev().find_map(|e| match e { LeadEvent::Error { text, .. } | LeadEvent::Reply { text, .. } => Some(text.as_str()), _ => None }).unwrap_or_default();
         let text = fallback::handoff(req.text, last);
         let next = SendRequest { provider: target.provider, model: Some(&target.model), text: &text, ..*req };
@@ -134,7 +134,6 @@ fn send_attempt(home: &Path, req: &SendRequest, spawner: &Spawner, limit: Durati
         provider: req.provider,
         model: req.model.filter(|m| !m.is_empty()).map(str::to_string),
         effort: req.effort.filter(|e| !e.is_empty()).map(str::to_string),
-        profile: Some(Profile::of_clean(req.clean.is_some())),
         yolo: req.yolo,
         origin: origin.map(|origin| match origin { Origin::Forwarded { .. } => ORIGIN_OVERALL, Origin::Review(_) => ORIGIN_REVIEW }.to_string()),
     })?; }
@@ -159,7 +158,7 @@ fn send_attempt(home: &Path, req: &SendRequest, spawner: &Spawner, limit: Durati
         }
     } else { None };
     let previous_session = if fallback_turn { None } else if worker.is_some() { worker_previous.as_ref().map(|(id, tools, _)| (id.clone(), Some(*tools))) } else { before.iter().rev().find_map(|e| match e {
-        LeadEvent::Session { provider, session_id, clean, result_tools, .. } if *provider == req.provider && clean.is_none_or(|c| c == req.clean.is_some()) => {
+        LeadEvent::Session { provider, session_id, clean, result_tools, .. } if *provider == req.provider && *clean != Some(true) => {
             Some((session_id.clone(), *result_tools))
         }
         _ => None,
@@ -219,11 +218,6 @@ fn send_attempt(home: &Path, req: &SendRequest, spawner: &Spawner, limit: Durati
     }
     let status_path = status_file.as_ref().map(|f| f.path.to_string_lossy().into_owned());
     let budget = budget_lines(home);
-    // ADR-0040: on the project_O profile with YOLO off, the lead plans around a CLI whose
-    // profile still needs its one-time setup (O would refuse its cards).
-    let unready: Vec<String> = req.clean.filter(|_| !req.yolo).map(|root| {
-        ProviderId::ALL.into_iter().filter(|p| *p != ProviderId::Agy).filter_map(|p| clean::profile_not_ready(root, p)).collect()
-    }).unwrap_or_default();
     let design =before.iter().rev().find_map(|event| match event { LeadEvent::Design { design, .. } => serde_json::to_string(design).ok(), _ => None });
     let overview = overall.then(|| overall::overview(home));
     let input = prompt::PromptInput {
@@ -232,7 +226,6 @@ fn send_attempt(home: &Path, req: &SendRequest, spawner: &Spawner, limit: Durati
         attachments: &attachments,
         budget: &budget,
         agy_workers_allowed: crate::agents::agy::workers_allowed(home),
-        unready: &unready,
         runs: &runs,
         runs_file: status_path.as_deref(),
         runs_error: status_error.as_deref(),
@@ -248,7 +241,7 @@ fn send_attempt(home: &Path, req: &SendRequest, spawner: &Spawner, limit: Durati
         review: review.map(|target| target.data.as_str()),
     };
     let mut text = if worker.is_some() { prompt::build_worker(&input) } else { prompt::build(&input) };
-    if worker.is_none() { text.push_str(&format!("\n\n{}", providers::models::worker_prompt(home, req.clean, Path::new(req.project)))); }
+    if worker.is_none() { text.push_str(&format!("\n\n{}", providers::models::worker_prompt(home, Path::new(req.project)))); }
     let files_dir = status_file.as_ref().and_then(|f| f.path.parent()).map(Path::to_path_buf).unwrap_or_else(|| files::thread_files(home, &thread_id));
     let files_dir = files_dir.exists().then(|| files_dir.to_string_lossy().into_owned());
     let images: Vec<String> = attachments.iter().filter(|a| a.image).map(|a| a.path.clone()).collect();
@@ -270,14 +263,6 @@ fn send_attempt(home: &Path, req: &SendRequest, spawner: &Spawner, limit: Durati
     let dir = thread_dir(home, &thread_id);
     let stopped = || LeadEvent::Error { at: now_iso(), text: "총괄을 중지했습니다".into() };
     let command = spawner(&spec, req.project).and_then(|mut command| {
-        if let Some(root) = req.clean {
-            // ADR-0015: a lead on the project_O profile needs that profile signed in.
-            if let Some(why) = clean::not_ready(root, &[req.provider]).remove(&req.provider) {
-                return Err(io::Error::other(why));
-            }
-            let env = clean::environment(root, req.provider)?;
-            command.env_clear().envs(env);
-        }
         command.envs(&spec.env);
         command.env("O_AGENT_ROLE", "lead");
         crate::agents::billing::check(home, req.provider, &command).map_err(io::Error::other)?;
@@ -496,7 +481,7 @@ fn send_attempt(home: &Path, req: &SendRequest, spawner: &Spawner, limit: Durati
                     }
                     StreamSignal::Session { session_id } => {
                         if worker.is_none() && session.as_deref() != Some(session_id.as_str()) {
-                            emit(LeadEvent::Session { at: now_iso(), provider: req.provider, session_id: session_id.clone(), clean: Some(req.clean.is_some()), result_tools: result_tools.then_some(true) })?;
+                            emit(LeadEvent::Session { at: now_iso(), provider: req.provider, session_id: session_id.clone(), clean: None, result_tools: result_tools.then_some(true) })?;
                             index_session(home, &thread_id, &session_id);
                         }
                         if worker.is_some() && session.as_deref() != Some(session_id.as_str()) { index_session(home, &thread_id, &session_id); }
@@ -671,7 +656,7 @@ fn send_attempt(home: &Path, req: &SendRequest, spawner: &Spawner, limit: Durati
     }
     if matches!(req.provider, ProviderId::Claude | ProviderId::Codex) {
         let at = now_iso();
-        let usage = accounting.settle(home, &crate::usage::accounting::profile(req.provider, req.clean), &format!("lead:{thread_id}:{}:{}", before.len(), req.provider), &format!("leads/{thread_id}/turn.raw.jsonl"), &at, !unresolved && raw_issue.is_none() && (!app_server || provider_finished), Vec::new()).map_err(|e| e.to_string())?;
+        let usage = accounting.settle(home, &crate::usage::accounting::profile(req.provider), &format!("lead:{thread_id}:{}:{}", before.len(), req.provider), &format!("leads/{thread_id}/turn.raw.jsonl"), &at, !unresolved && raw_issue.is_none() && (!app_server || provider_finished), Vec::new()).map_err(|e| e.to_string())?;
         if let Some(usage) = usage { emit(LeadEvent::UsageSettled { at, usage })?; }
     } else if used {
         emit(LeadEvent::Usage { at: now_iso(), provider: req.provider, input, cached, output, complete: Some(usage_complete && (!app_server || provider_finished) && !incomplete) })?;

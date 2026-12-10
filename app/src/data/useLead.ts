@@ -4,7 +4,7 @@ import { LEAD_VIEW, leadItems, leadTabOf, leadTabsOf, leadView, type LeadModel, 
 import { createPoll } from "../../../src/core/poll.ts";
 import { errorText } from "../lib/format.ts";
 import type { Backend, LeadDispatched } from "../platform/backend/index.ts";
-import { lastProject, useSettings } from "./settings.ts";
+import { lastProject } from "./settings.ts";
 
 const POLL_MS = 2_000;
 const HIDDEN_POLL_MS = 15_000;
@@ -15,7 +15,6 @@ export interface SendInput {
   effort?: string;
   text: string;
   attachments: string[];
-  clean: boolean;
 }
 
 /**
@@ -143,9 +142,9 @@ export function useLead(api: Backend, project: string | undefined, thread: strin
   }, [api, refresh]);
 
   const dispatch = useCallback(
-    async (planId: string, clean: boolean, yolo: boolean, expectedPlan: unknown): Promise<LeadDispatched> => {
+    async (planId: string, yolo: boolean, expectedPlan: unknown): Promise<LeadDispatched> => {
       try {
-        return await api.leadDispatch(planId, clean, yolo, expectedPlan);
+        return await api.leadDispatch(planId, yolo, expectedPlan);
       } finally {
         await refresh();
       }
@@ -201,14 +200,13 @@ export function useLead(api: Backend, project: string | undefined, thread: strin
  * says why there is no list (the CLI could not list them); the pickers then offer typing an id.
  */
 export function useLeadModels(api: Backend, provider: LeadProvider | undefined, project = lastProject()) {
-  const { clean } = useSettings();
-  const [state, setState] = useState<{ provider?: LeadProvider; clean?: boolean; project?: string; models: LeadModel[]; failed?: string; stale?: boolean; checkedAt?: string | null }>({ models: [] });
+  const [state, setState] = useState<{ provider?: LeadProvider; project?: string; models: LeadModel[]; failed?: string; stale?: boolean; checkedAt?: string | null }>({ models: [] });
   useEffect(() => {
     if (!provider) return;
     let current = true;
-    const load = () => api.leadModels(provider, { clean, project }).then(
-      (r) => current && setState({ provider, clean, project, models: r.models, stale: r.stale, checkedAt: r.checkedAt, failed: r.error ?? undefined }),
-      (e) => current && setState((previous) => ({ provider, clean, project, models: previous.provider === provider && previous.clean === clean && previous.project === project ? previous.models : [], checkedAt: previous.provider === provider && previous.clean === clean && previous.project === project ? previous.checkedAt : undefined, stale: true, failed: errorText(e) })),
+    const load = () => api.leadModels(provider, { project }).then(
+      (r) => current && setState({ provider, project, models: r.models, stale: r.stale, checkedAt: r.checkedAt, failed: r.error ?? undefined }),
+      (e) => current && setState((previous) => ({ provider, project, models: previous.provider === provider && previous.project === project ? previous.models : [], checkedAt: previous.provider === provider && previous.project === project ? previous.checkedAt : undefined, stale: true, failed: errorText(e) })),
     );
     void load();
     const active = () => { if (!document.hidden) void load(); };
@@ -217,9 +215,9 @@ export function useLeadModels(api: Backend, provider: LeadProvider | undefined, 
       current = false;
       document.removeEventListener("visibilitychange", active);
     };
-  }, [api, provider, clean, project]);
+  }, [api, provider, project]);
   // Until this agent's answer arrives, the last agent's list does not show under it.
-  const ready = state.provider === provider && state.clean === clean && state.project === project;
+  const ready = state.provider === provider && state.project === project;
   return { loading: Boolean(provider) && !ready, models: ready ? state.models : [], failed: ready ? state.failed : undefined, stale: ready ? state.stale : undefined, checkedAt: ready ? state.checkedAt : undefined };
 }
 

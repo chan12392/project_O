@@ -1,5 +1,5 @@
-import { Check, CircleAlert, CircleDashed, Download, ExternalLink, LogIn, RefreshCw, Terminal, Wrench } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Check, CircleAlert, CircleDashed, Download, ExternalLink, LogIn, RefreshCw, Terminal } from "lucide-react";
+import { useState } from "react";
 
 import { canLead } from "../../../../src/core/lead.ts";
 import { useAgentCheck } from "../../data/agents.ts";
@@ -7,14 +7,13 @@ import { errorText } from "../../lib/format.ts";
 import type { ActionResult, AgentId, AgentStatus, Backend, BillingMode } from "../../platform/backend/index.ts";
 import { BUTTON_PRIMARY, BUTTON_SECONDARY } from "../../ui/controls.tsx";
 
-type Busy = "install" | "login" | "terminal" | "setup";
+type Busy = "install" | "login" | "terminal";
 
 /** What each action says when it could not even start. */
 const START_FAILED: Record<Busy, string> = {
   install: "설치를 시작하지 못했습니다.",
   login: "로그인 창을 열지 못했습니다.",
   terminal: "터미널을 열지 못했습니다.",
-  setup: "점검을 시작하지 못했습니다.",
 };
 
 interface Note {
@@ -28,22 +27,20 @@ export const usable = (agent: AgentStatus): boolean => canLead(agent);
 
 /**
  * The agent CLIs' install and sign-in state, through `backend()`: the check every screen
- * shares (once per profile, until "다시 확인"), run again after every action.
+ * shares (once, until "다시 확인"), run again after every action.
  */
-export function useAgents(api: Backend, clean: boolean) {
+export function useAgents(api: Backend) {
   // The check itself is shared with the other screens (data/agents.ts): opening this one does not run it again.
-  const { agents, error, checking, recheck } = useAgentCheck(api, clean);
+  const { agents, error, checking, recheck } = useAgentCheck(api);
   const [busy, setBusy] = useState<Partial<Record<AgentId, Busy>>>({});
   const [notes, setNotes] = useState<Partial<Record<AgentId, Note>>>({});
-
-  useEffect(() => setNotes({}), [clean]);
 
   const act = async (id: AgentId, kind: Busy) => {
     setBusy((b) => ({ ...b, [id]: kind }));
     setNotes((n) => ({ ...n, [id]: undefined }));
     let result: ActionResult;
     try {
-      result = kind === "install" ? await api.install(id) : kind === "terminal" ? await api.openTerminal() : kind === "setup" ? await api.setup(id) : await api.login(id, clean);
+      result = kind === "install" ? await api.install(id) : kind === "terminal" ? await api.openTerminal() : await api.login(id);
     } catch (e) {
       result = { ok: false, message: START_FAILED[kind], log: errorText(e) };
     }
@@ -61,8 +58,6 @@ export function useAgents(api: Backend, clean: boolean) {
     recheck,
     install: (id: AgentId) => act(id, "install"),
     login: (id: AgentId) => act(id, "login"),
-    /** Sets up the project_O profile and checks it with one real command, no window (Codex's Windows sandbox, ADR-0040 개정 1). */
-    setup: (id: AgentId) => act(id, "setup"),
     terminal: () => act("agy", "terminal"),
     openExternal: (url: string) => void api.openExternal(url).catch(() => window.open(url, "_blank", "noopener")),
     /** At least one agent can lead (the composer can send). */
@@ -127,11 +122,9 @@ export function AgentList({ state, showApiKeyWarning = false, billingMode }: { s
 }
 
 function AgentRow({ agent, busy, note, state, showApiKeyWarning, billingMode }: { agent: AgentStatus; busy?: Busy; note?: Note; state: AgentsState; showApiKeyWarning: boolean; billingMode?: BillingMode }) {
-  const connected = agent.installed && !agent.profileUnsupported && agent.loggedIn === true;
-  const unknown = agent.installed && !agent.profileUnsupported && agent.loggedIn === null;
-  const needsLogin = agent.installed && !agent.profileUnsupported && agent.loggedIn === false;
-  // Signed in (or cannot tell) but the project_O profile has no passing setup check: its cards are refused until then.
-  const needsSetup = agent.installed && !agent.profileUnsupported && !needsLogin && Boolean(agent.profileNotReady);
+  const connected = agent.installed && agent.loggedIn === true;
+  const unknown = agent.installed && agent.loggedIn === null;
+  const needsLogin = agent.installed && agent.loggedIn === false;
   const version = agent.version ? ` · ${agent.version}` : "";
   const status = busy === "install"
     ? "설치하는 중입니다. 몇 분 걸릴 수 있습니다."
@@ -139,14 +132,8 @@ function AgentRow({ agent, busy, note, state, showApiKeyWarning, billingMode }: 
       ? "로그인 창을 여는 중입니다."
       : busy === "terminal"
         ? "터미널을 여는 중입니다."
-      : busy === "setup"
-        ? "샌드박스를 설정하고 실제 명령으로 점검하는 중입니다. 몇 분 걸릴 수 있습니다."
       : agent.id === "agy" && agent.installed
         ? `설치됨${version} · 터미널에서 직접 실행`
-      : agent.installed && agent.profileUnsupported
-        ? agent.profileUnsupported
-      : needsSetup
-        ? `${connected ? "연결됨" : "설치됨"}${version} · 샌드박스 점검이 필요합니다`
       : connected
         ? `연결됨${version}`
         : unknown
@@ -154,9 +141,8 @@ function AgentRow({ agent, busy, note, state, showApiKeyWarning, billingMode }: 
           : needsLogin
             ? `설치됨${version} · 로그인이 필요합니다`
             : "설치되어 있지 않습니다";
-  const ready = connected && !needsSetup;
-  const Icon = ready ? Check : agent.installed ? CircleAlert : CircleDashed;
-  const tone = ready ?"bg-status-success-background text-status-success" : agent.installed ? "bg-status-warning-background text-status-warning" : "bg-muted text-muted-foreground";
+  const Icon = connected ? Check : agent.installed ? CircleAlert : CircleDashed;
+  const tone = connected ? "bg-status-success-background text-status-success" : agent.installed ? "bg-status-warning-background text-status-warning" : "bg-muted text-muted-foreground";
 
   let action = null;
   if (busy) action = null;
@@ -179,13 +165,6 @@ function AgentRow({ agent, busy, note, state, showApiKeyWarning, billingMode }: 
       <button type="button" onClick={() => void state.terminal()} className={BUTTON_SECONDARY}>
         <Terminal className="size-3.5" aria-hidden="true" />
         터미널 열기
-      </button>
-    );
-  else if (needsSetup)
-    action = (
-      <button type="button" onClick={() => void state.setup(agent.id)} className={BUTTON_PRIMARY}>
-        <Wrench className="size-3.5" aria-hidden="true" />
-        {agent.id === "codex" ? "Codex 샌드박스 점검" : `${agent.name} 점검`}
       </button>
     );
   else if (needsLogin || unknown)
@@ -220,7 +199,7 @@ function AgentRow({ agent, busy, note, state, showApiKeyWarning, billingMode }: 
         </p>
       )}
       {busy && (
-        <div className="relative mt-3 ml-10 h-1 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label={`${agent.name} ${busy === "install" ? "설치" : busy === "terminal" ? "터미널 열기" : busy === "setup" ? "샌드박스 점검" : "로그인"} 진행 중`}>
+        <div className="relative mt-3 ml-10 h-1 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label={`${agent.name} ${busy === "install" ? "설치" : busy === "terminal" ? "터미널 열기" : "로그인"} 진행 중`}>
           <span className="progress-flow absolute inset-y-0 w-2/5 rounded-full bg-primary/70" />
         </div>
       )}
@@ -231,11 +210,6 @@ function AgentRow({ agent, busy, note, state, showApiKeyWarning, billingMode }: 
       )}
       {!busy && agent.id === "agy" && agent.installed && (
         <p className="mt-2 ml-10 text-xs leading-relaxed text-muted-foreground">터미널에서 작업 폴더로 이동한 뒤 agy를 직접 입력하세요.</p>
-      )}
-      {!busy && needsSetup && (
-        <p className="mt-2 ml-10 text-xs leading-relaxed text-muted-foreground">
-          {agent.profileNotReady} 점검을 누르면 창 없이 {agent.name}의 공식 샌드박스 설정을 마치고, 카드처럼 명령 하나를 실제로 실행해 봅니다(모델 호출 1번, 몇 분 걸릴 수 있음).
-        </p>
       )}
       {!busy && agent.id !== "agy" && needsLogin && (
         <p className="mt-2 ml-10 text-xs leading-relaxed text-muted-foreground">

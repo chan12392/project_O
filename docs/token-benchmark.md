@@ -1,5 +1,7 @@
 # 토큰 비교: 기본 하네스 vs 깨끗한 에이전트 + 세션 공유
 
+> 2026-12-10 ADR-0052: project_O 프로필(`--profile`·`--clean`, `o agents doctor|login|setup`)을 없앴다. 아래 `--profile`·`o agents doctor|login` 절차는 새 실행에 쓸 수 없고, 옛 실행 기록은 `o tokens`가 `clean` 표식으로 계속 묶는다. 새 비교는 `--no-context` 유무만 바꿀 수 있다([ADR-0052](decisions/0052-remove-project-o-profile.md)).
+
 같은 일을 두 방식으로 시켜 카드당 토큰을 비교한다(ADR-0005).
 
 | 묶음 | 실행 방법 | 카드가 받는 컨텍스트 |

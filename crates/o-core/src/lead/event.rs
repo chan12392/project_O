@@ -25,9 +25,6 @@ pub enum LeadEvent {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
-        /// The profile this message ran on (project_O 프로필 사용, ADR-0013); absent in threads from before the switch.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        profile: Option<Profile>,
         /// The turn ran in YOLO 모드 (ADR-0014): the lead could edit files and run commands.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         yolo: bool,
@@ -37,7 +34,7 @@ pub enum LeadEvent {
         origin: Option<String>,
     },
     /// The overall lead passed a request on to a project's lead (ADR-0032), which
-    /// `o _lead-forward` then sends with the same agent, model and profile.
+    /// `o _lead-forward` then sends with the same agent and model.
     #[serde(rename = "lead.forward")]
     Forward {
         at: String,
@@ -48,7 +45,6 @@ pub enum LeadEvent {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
-        profile: Profile,
         /// The `lead.forward-plan` the person sent on (ADR-0036); absent in threads from before,
         /// whose requests went on by themselves and whose plans are not reviewed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,7 +70,6 @@ pub enum LeadEvent {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
-        profile: Profile,
     },
     /// The overall lead's review of a project lead's plan (ADR-0036), in both threads.
     #[serde(rename = "lead.review")]
@@ -83,8 +78,9 @@ pub enum LeadEvent {
     #[serde(rename = "lead.worker")]
     Worker { at: String, run_id: String, card_id: String, message_id: String, text: String },
     /// The CLI's own session id, resumed on the thread's next turn with that CLI. `clean` is
-    /// the profile it lives in: a turn on the other profile cannot resume it and starts a new one.
-    /// Absent in threads from before the switch, where any turn resumes it.
+    /// `true` only in threads from before ADR-0052 whose session lived in the removed project_O
+    /// profile: such a session is never resumed (the next turn starts a new one). New records
+    /// leave it out.
     #[serde(rename = "lead.session")]
     Session {
         at: String,
@@ -99,7 +95,12 @@ pub enum LeadEvent {
     #[serde(rename = "lead.worker-session")]
     WorkerSession {
         at: String, provider: ProviderId, session_id: String, model: Option<String>,
-        effort: Option<String>, profile: Profile, result_tools: bool, through: usize, history_hash: String,
+        effort: Option<String>,
+        /// The profile of a record from before ADR-0052 (`own` or `project-o`); a
+        /// `project-o` session is never reused. New records leave it out.
+        #[serde(default, rename = "profile", skip_serializing_if = "Option::is_none")]
+        legacy_profile: Option<String>,
+        result_tools: bool, through: usize, history_hash: String,
     },
     /// The lead's answer as Markdown, without its plan block.
     #[serde(rename = "lead.reply")]
@@ -118,9 +119,9 @@ pub enum LeadEvent {
         at: String,
         plan_id: String,
         run_id: String,
+        /// Only in records from before ADR-0052: the run used the removed project_O profile.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         clean: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        profile: Option<Profile>,
         /// The run's cards launch in YOLO 모드 (ADR-0014).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         yolo: bool,

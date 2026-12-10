@@ -16,7 +16,7 @@ fn retained_reservation_fails_queued_card_without_starting_it() {
     crate::run::store::create_run(&home, "run", &plan).unwrap();
     let start = Instant::now();
     let spawner: Arc<Spawner> = Arc::new(|_, _| panic!("blocked card must not start"));
-    assert_eq!(run_plan(&home, "run", &plan, None, spawner).unwrap(), CardStatus::Failed);
+    assert_eq!(run_plan(&home, "run", &plan, spawner).unwrap(), CardStatus::Failed);
     assert!(start.elapsed() < Duration::from_secs(10));
     assert!(read_events(&home, "run").iter().any(|event| matches!(event, OEvent::CardEnd { result: Some(text), .. } if text.contains("종료된 카드의 예약"))));
     release_slot(&home, &held, false).unwrap();
@@ -39,7 +39,7 @@ fn running_holder_waits_until_reservation_released() {
     let seen = Arc::clone(&attempted);
     let spawner: Arc<Spawner> = Arc::new(move |_, _| { seen.store(true, Ordering::Release); Err(io::Error::other("test spawn")) });
     let worker_home = home.clone();
-    let worker = thread::spawn(move || run_plan(&worker_home, "run", &plan, None, spawner));
+    let worker = thread::spawn(move || run_plan(&worker_home, "run", &plan, spawner));
     thread::sleep(Duration::from_millis(2500));
     assert!(!worker.is_finished());
     assert!(!attempted.load(Ordering::Acquire));

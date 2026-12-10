@@ -1,11 +1,11 @@
 //! Each official agent CLI behind one `Provider` table: how a card launches it
-//! headless and reads its stream, how it is installed and signed in, what its
-//! clean profile holds, and how its subscription windows are read. One file per
+//! headless and reads its stream, how it is installed and signed in, and how its
+//! subscription windows are read. One file per
 //! CLI (`claude`, `codex`, `agy`, `opencode`, `devin`); [`get`] is the registry. Only these files know
 //! provider flags.
 //!
-//! Own-profile launches inherit the user's environment; clean profiles use their isolated environment.
-//! No token is injected. With YOLO off
+//! Every launch runs the CLI with the person's own setup and inherits their environment
+//! (ADR-0052). No token is injected. With YOLO off
 //! (the default) it keeps the CLI's permission checks too and no flag that disables
 //! approvals is added. The one opening is narrow: each CLI may run `o msg`, the run's
 //! team channel, and the read-only `o context` search (ADR-0005; Antigravity only gets
@@ -21,20 +21,17 @@ pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod codex_app_server;
-pub mod codex_sandbox;
 pub mod opencode;
 pub mod devin;
 pub mod models;
 mod stream;
 
 use std::collections::BTreeMap;
-use std::io;
-use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Map, Value};
 
-use crate::agents::clean::LoginState;
+use crate::agents::LoginState;
 use crate::run::events::StreamSignal;
 use crate::run::plan::{Card, Plan, ProviderId};
 use crate::sys;
@@ -126,41 +123,11 @@ pub trait Provider: Sync {
         &[]
     }
 
-    // Clean profile (`agents::clean`).
-
-    /// Why this CLI cannot run on the project_O profile (프로필 미지원), when it cannot: its cards
-    /// are then refused while the profile is on (policy rule `profile-unsupported`), and no
-    /// clean environment is made for it. `None` (the default): the clean profile works.
-    fn profile_unsupported(&self) -> Option<&'static str> {
-        None
-    }
-    /// Why this CLI's project_O profile at `home` cannot do a card's work yet (a one-time setup
-    /// the person must finish in the CLI itself), when it cannot: its sandboxed cards are then
-    /// refused (policy rule `profile-not-ready`, ADR-0040) and the lead is told. `None` (the
-    /// default): ready.
-    fn profile_not_ready(&self, _home: &Path) -> Option<String> {
-        None
-    }
-    /// The one variable a clean launch adds: the CLI's config folder inside the
-    /// profile home, or a switch when the CLI keeps its own folder there.
-    fn clean_env(&self, home: &Path) -> (&'static str, String);
-    /// A temp folder of the profile's own that a clean launch uses as TEMP/TMP instead of the
-    /// person's. `None` (the default): the person's temp folder is kept.
-    fn clean_temp(&self, _home: &Path) -> Option<std::path::PathBuf> {
-        None
-    }
-    /// Makes what the profile needs before first use.
-    fn prepare_profile(&self, home: &Path, real_home: &Path) -> io::Result<()>;
-    /// Flags what in the profile home would bring a personal harness back.
-    fn inspect_profile(&self, home: &Path, flag: &mut dyn FnMut(bool, String));
-
     // Usage (`usage::probe`).
 
-    /// The CLI's subscription windows, asked without a model turn; `None` when it
-    /// has no such probe (Claude reports them in each run's stream). `profile_root`: the
-    /// project_O profiles' folder when that profile's login is the one to ask (ADR-0013),
-    /// `None` for the person's own setup.
-    fn usage_windows(&self, _profile_root: Option<&Path>) -> Option<Result<Vec<UsageWindow>, String>> {
+    /// The CLI's subscription windows, asked without a model turn with the person's own login;
+    /// `None` when it has no such probe (Claude reports them in each run's stream).
+    fn usage_windows(&self) -> Option<Result<Vec<UsageWindow>, String>> {
         None
     }
     /// Whether the daily budget (ADR-0004) can apply: the CLI reports subscription windows

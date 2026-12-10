@@ -13,7 +13,7 @@ use o_core::lead::prompt::{build, split_plan, PromptInput, Verdict};
 use o_core::lead::{self, DispatchError, LeadEvent, SendRequest};
 use o_core::providers::LaunchSpec;
 use o_core::run::plan::ProviderId;
-use o_core::run::mode::{Profile, RunMode};
+use o_core::run::mode::RunMode;
 use o_core::run::runner::Spawner;
 use serde_json::{json, Value};
 
@@ -162,7 +162,7 @@ fn followup_routing() {
     let events = lead::send(&home, &request(&project, "설계"), spawner.as_ref()).unwrap();
     let original = lead::current_thread(&home, &project).unwrap();
     let plan_id = plans(&events).remove(0).0;
-    let dispatched = lead::dispatch(&home, &plan_id, RunMode::of(Profile::Own), None, &|_, _| Ok(())).ok().unwrap();
+    let dispatched = lead::dispatch(&home, &plan_id, RunMode::default(), None, &|_, _| Ok(())).ok().unwrap();
     let answer = format!("수정 요청을 전달합니다.\n```o-followup\n[{{\"run\":\"{}\",\"card\":\"docs\",\"task\":\"제목 수정\"}}]\n```", dispatched.run_id);
     let (entered, release) = (home.join("followup-entered"), home.join("followup-release"));
     let spawner = gated(claude_answer("s", &answer), entered.clone(), release.clone());
@@ -589,17 +589,17 @@ fn stale_plan_refused() {
     let first = plans(&lead::send(&home, &request(&project, "first"), spawner.as_ref()).unwrap()).remove(0).0;
     let second = plans(&lead::send(&home, &request(&project, "second"), spawner.as_ref()).unwrap()).remove(0).0;
     let start = |_: &str, _: &o_core::run::input::RunInput| -> std::io::Result<()> { panic!("stale plans must not start") };
-    assert!(matches!(lead::dispatch(&home, &first, RunMode::of(Profile::Own), None, &start), Err(DispatchError::Other(m)) if m.contains("설계가 변경")));
+    assert!(matches!(lead::dispatch(&home, &first, RunMode::default(), None, &start), Err(DispatchError::Other(m)) if m.contains("설계가 변경")));
     let (reply, _) = fake(claude_answer("s", "답변"));
     lead::send(&home, &request(&project, "추가 질문"), reply.as_ref()).unwrap();
-    assert!(matches!(lead::dispatch(&home, &second, RunMode::of(Profile::Own), None, &start), Err(DispatchError::Other(m)) if m.contains("설계가 변경")));
+    assert!(matches!(lead::dispatch(&home, &second, RunMode::default(), None, &start), Err(DispatchError::Other(m)) if m.contains("설계가 변경")));
     let latest = plans(&lead::send(&home, &request(&project, "실행할 계획"), spawner.as_ref()).unwrap()).remove(0).0;
     let original = lead::current_thread(&home, &project).unwrap();
     lead::new_thread(&home, &project).unwrap();
-    assert!(lead::dispatch(&home, &latest, RunMode::of(Profile::Own), None, &|_, _| Ok(())).is_ok());
+    assert!(lead::dispatch(&home, &latest, RunMode::default(), None, &|_, _| Ok(())).is_ok());
     let latest = plans(&lead::send(&home, &SendRequest { thread: Some(&original), ..request(&project, "다음 계획") }, spawner.as_ref()).unwrap()).remove(0).0;
     lead::close(&home, &original).unwrap();
-    assert!(matches!(lead::dispatch(&home, &latest, RunMode::of(Profile::Own), None, &start), Err(DispatchError::Other(_))));
+    assert!(matches!(lead::dispatch(&home, &latest, RunMode::default(), None, &start), Err(DispatchError::Other(_))));
 }
 
 fn temp(name: &str) -> PathBuf {
@@ -1027,7 +1027,7 @@ fn scheduled_run_mode_recorded() {
             std::fs::write(store::run_dir(&home, run_id).join("plan.json"), "{}")?;
             let _ = std::fs::remove_file(store::run_dir(&home, run_id).join("scheduled"));
             let _ = std::fs::remove_file(store::run_dir(&home, run_id).join("yolo"));
-            assert_eq!(runner::run_input(input, None, Arc::clone(&worker_cli))?, CardStatus::Done);
+            assert_eq!(runner::run_input(input, Arc::clone(&worker_cli))?, CardStatus::Done);
             Ok(())
         };
         let req = SendRequest { yolo: !scheduled, ..request(&project, "실행") };
@@ -1187,7 +1187,7 @@ fn autorun_newer_request_wins() {
 }
 
 fn request<'a>(project: &'a str, text: &'a str) -> SendRequest<'a> {
-    SendRequest { project, thread: None, provider: ProviderId::Claude, model: None, effort: Some("low"), text, attach: &[], fresh: false, clean: None, yolo: false }
+    SendRequest { project, thread: None, provider: ProviderId::Claude, model: None, effort: Some("low"), text, attach: &[], fresh: false, yolo: false }
 }
 
 fn plans(events: &[LeadEvent]) -> Vec<(String, Value, bool, Vec<String>)> {
@@ -1227,7 +1227,7 @@ fn plan_blocks() {
 }
 
 fn prompts() {
-    let input = PromptInput { project: "C:/p", text: "할 일", attachments: &[], agy_workers_allowed: false, budget: &["codex 여유 있음".into()], unready: &[], runs: &[], runs_file: None, runs_error: None, result_tools: false, resumed: false, history: &[], missed: &[], design: None, yolo: false, approvals: false, overview: None, forwarded: false, review: None };
+    let input = PromptInput { project: "C:/p", text: "할 일", attachments: &[], agy_workers_allowed: false, budget: &["codex 여유 있음".into()], runs: &[], runs_file: None, runs_error: None, result_tools: false, resumed: false, history: &[], missed: &[], design: None, yolo: false, approvals: false, overview: None, forwarded: false, review: None };
     let first = build(&input);
     for part in ["[O 총괄]", "프로젝트: C:/p", "```o-plan", "읽기만", "codex 여유 있음", "사용자:\n할 일"] {
         assert!(first.contains(part), "{part}");
@@ -1237,21 +1237,15 @@ fn prompts() {
     assert!(enabled.contains("claude|codex|agy|opencode|devin") && enabled.contains("완료 파일") && enabled.contains("후속 지시를 받지"));
     assert!(first.contains("작업 에이전트가 꺼져"));
     assert!(!next.contains("```o-plan") && next.ends_with("사용자:\n할 일"));
-    assert!(!first.contains(o_core::lead::prompt::UNREADY_NOTE) && !next.contains(o_core::lead::prompt::UNREADY_NOTE));
-    // A provider whose project_O profile is not ready is named on every turn, fresh or resumed (ADR-0040).
-    let unready = [o_core::providers::codex::SANDBOX_NOT_SET.to_string()];
-    for turn in [build(&PromptInput { unready: &unready, ..input }), build(&PromptInput { resumed: true, unready: &unready, ..input })] {
-        assert!(turn.contains(&format!("{}\n- {}", o_core::lead::prompt::UNREADY_NOTE, unready[0])), "{turn}");
-        assert!(turn.ends_with("사용자:\n할 일"));
-    }
     let (home, project) = setup("plan-notice");
     let mut plan = good_plan();
     plan["cards"][0]["provider"] = json!("devin");
-    let (plan, violations, notices) = lead::check_lead_plan(&home, &project, plan, RunMode::of(Profile::ProjectO));
+    let (plan, violations, notices) = lead::check_lead_plan(&home, &project, plan);
     assert!(violations.is_empty());
     let event = LeadEvent::Plan { at: Utc::now().to_rfc3339(), plan_id: "p".into(), plan, ok: true, violations, notices };
     let stored = serde_json::to_value(event).unwrap();
-    assert_eq!(stored["notices"][0], o_core::providers::devin::OWN_PROFILE_NOTICE);
+    // ADR-0052: every card runs with the person's own setup, so Devin needs no notice about it.
+    assert!(stored["notices"].as_array().unwrap().iter().all(|n| !n.as_str().unwrap().contains("평소 프로필")), "{stored}");
 }
 
 fn send_records_a_plan() {
@@ -1337,7 +1331,7 @@ fn policy_refusal_stored() {
     let (plan_id, _, ok, rules) = plans(&events).remove(0);
     assert!(!ok);
     assert!(rules.contains(&"unsupported-field".to_string()) && rules.contains(&"unknown-provider".to_string()), "{rules:?}");
-    let refused = lead::dispatch(&home, &plan_id, RunMode::of(Profile::Own), None, &|_, _| panic!("a refused plan must not start"));
+    let refused = lead::dispatch(&home, &plan_id, RunMode::default(), None, &|_, _| panic!("a refused plan must not start"));
     assert!(matches!(refused, Err(DispatchError::Blocked(v)) if !v.is_empty()));
     // A malformed block is an error on record, not a plan.
     let (spawner, _) = fake(claude_answer("s", "```o-plan\n{ broken\n```"));
@@ -1391,16 +1385,17 @@ fn dispatch_once() {
     };
     let untracked = Path::new(&project).join("uncommitted.txt");
     std::fs::write(&untracked, "user edit").unwrap();
-    assert!(matches!(lead::dispatch(&home, &plan_id, RunMode::of(Profile::ProjectO), None, &start), Err(DispatchError::Other(m)) if m.contains("커밋하지 않은")));
+    assert!(matches!(lead::dispatch(&home, &plan_id, RunMode::default(), None, &start), Err(DispatchError::Other(m)) if m.contains("커밋하지 않은")));
     assert!(started.lock().unwrap().is_empty());
     std::fs::remove_file(untracked).unwrap();
-    let done = lead::dispatch(&home, &plan_id, RunMode::of(Profile::ProjectO), None, &start).ok().unwrap();
+    let done = lead::dispatch(&home, &plan_id, RunMode::default(), None, &start).ok().unwrap();
     assert_eq!(*started.lock().unwrap(), vec![done.run_id.clone()]);
     assert_eq!(done.cards, ["docs"]);
     assert!(home.join("runs").join(&done.run_id).join("plan.json").exists());
-    assert!(home.join("runs").join(&done.run_id).join("clean").exists());
+    // ADR-0052: no run is marked as a project_O profile run any more.
+    assert!(!home.join("runs").join(&done.run_id).join("clean").exists());
     assert!(home.join("runs").join(&done.run_id).join("isolated-worktrees").exists());
-    let again = lead::dispatch(&home, &plan_id, RunMode::of(Profile::Own), None, &start);
+    let again = lead::dispatch(&home, &plan_id, RunMode::default(), None, &start);
     assert!(matches!(again, Err(DispatchError::Other(m)) if m.contains("이미 실행")));
     assert_eq!(started.lock().unwrap().len(), 1);
     use o_core::run::events::{CardStatus, OEvent};
@@ -1410,13 +1405,13 @@ fn dispatch_once() {
     let thread = lead::current_thread(&home, &project).unwrap();
     let retry_mark = home.join("leads").join(thread).join("dispatched").join(format!("{plan_id}.retry"));
     std::fs::write(&retry_mark, "unrecorded-run").unwrap();
-    assert!(matches!(lead::dispatch(&home, &plan_id, RunMode::of(Profile::Own), None, &start), Err(DispatchError::Other(m)) if m.contains("확인할 수 없어")));
+    assert!(matches!(lead::dispatch(&home, &plan_id, RunMode::default(), None, &start), Err(DispatchError::Other(m)) if m.contains("확인할 수 없어")));
     std::fs::remove_file(retry_mark).unwrap();
-    let retried = lead::dispatch(&home, &plan_id, RunMode::of(Profile::ProjectO), None, &start).ok().expect("failed run can be retried");
+    let retried = lead::dispatch(&home, &plan_id, RunMode::default(), None, &start).ok().expect("failed run can be retried");
     assert_ne!(retried.run_id, done.run_id);
     assert_eq!(started.lock().unwrap().len(), 2);
-    assert!(matches!(lead::dispatch(&home, &plan_id, RunMode::of(Profile::Own), None, &start), Err(DispatchError::Other(m)) if m.contains("이미 실행")));
-    assert!(matches!(lead::dispatch(&home, "nope", RunMode::of(Profile::Own), None, &start), Err(DispatchError::Other(_))));
+    assert!(matches!(lead::dispatch(&home, &plan_id, RunMode::default(), None, &start), Err(DispatchError::Other(m)) if m.contains("이미 실행")));
+    assert!(matches!(lead::dispatch(&home, "nope", RunMode::default(), None, &start), Err(DispatchError::Other(_))));
     // The next turn hears how the dispatched run is doing.
     let (spawner, seen) = fake(claude_answer("s", "확인했습니다"));
     lead::send(&home, &request(&project, "어떻게 됐어?"), spawner.as_ref()).unwrap();
@@ -1428,7 +1423,7 @@ fn dispatch_non_git() {
     let (spawner, _) = fake(claude_answer("s", &plan_answer(good_plan())));
     let events = lead::send(&home, &request(&project, "해 줘"), spawner.as_ref()).unwrap();
     let plan_id = plans(&events).remove(0).0;
-    let done = lead::dispatch(&home, &plan_id, RunMode::of(Profile::Own), None, &|_, _| Ok(())).ok().expect("non-Git plan dispatch");
+    let done = lead::dispatch(&home, &plan_id, RunMode::default(), None, &|_, _| Ok(())).ok().expect("non-Git plan dispatch");
     assert!(home.join("runs").join(done.run_id).join("isolated-worktrees").exists());
     assert!(!Path::new(&project).join(".git").exists());
 }
@@ -1613,7 +1608,7 @@ fn tab_states() {
     assert_eq!(shown["threads"][1]["state"], "idle");
     assert_eq!(shown["projects"][0]["state"], "waiting");
     let plan = plans(&events).remove(0).0;
-    let dispatched = lead::dispatch(&home, &plan, RunMode::of(Profile::Own), None, &|_, _| Ok(())).ok().unwrap();
+    let dispatched = lead::dispatch(&home, &plan, RunMode::default(), None, &|_, _| Ok(())).ok().unwrap();
     assert_eq!(lead::show(&home, Some(&project), None).unwrap()["threads"][0]["state"], "working");
     assert_eq!(lead::show(&home, Some(&project), None).unwrap()["projects"][0]["state"], "working");
     let (spawner, _) = fake(claude_answer("title", "```o-ask\n{\"questions\":[{\"question\":\"어느 쪽?\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]}\n```"));

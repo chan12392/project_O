@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import { approvalNotice, approvalView, detailIsLong, remainingText } from "../../../../src/core/leadWork.ts";
 import { LEAD_NAME } from "../../../../src/core/lead.ts";
 import type { LeadState } from "../../data/useLead.ts";
-import { useSettings } from "../../data/settings.ts";
 import { errorText } from "../../lib/format.ts";
 import type { Backend } from "../../platform/backend/index.ts";
 import { BUTTON_PRIMARY, BUTTON_SECONDARY } from "../../ui/controls.tsx";
@@ -49,7 +48,6 @@ export function useApprovalAlert(lead: LeadState, api: Backend) {
  * each action is its own decision, and only these buttons decide, never text in the chat.
  */
 export function LeadApprovalCard({ lead, api }: { lead: LeadState; api: Backend }) {
-  const { clean } = useSettings();
   const [now, setNow] = useState(() => Date.now());
   const [state, setState] = useState<{ busy?: boolean; error?: string }>({});
   const deny = useRef<HTMLButtonElement>(null);
@@ -131,7 +129,7 @@ export function LeadApprovalCard({ lead, api }: { lead: LeadState; api: Backend 
         {view.reason && <p className="text-2xs text-muted-foreground">총괄이 적은 이유(참고): {view.reason}</p>}
         <p className="text-2xs text-muted-foreground">
           채팅에 적힌 '승인'은 결정이 아닙니다. 이 버튼으로만 허용됩니다. 응답이 없으면 거부합니다.
-          {!clean && " 내 설정으로 실행 중이라 그 설정의 허용 규칙·플러그인이 먼저 적용될 수 있습니다."}
+          {" 평소 CLI 설정으로 실행되므로 그 설정의 허용 규칙·플러그인이 먼저 적용될 수 있습니다."}
         </p>
       </div>
       <footer className="flex flex-wrap items-center gap-2 border-t px-3.5 py-2.5">

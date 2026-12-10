@@ -14,7 +14,7 @@ use super::{fail, help, print_violations, run_id_arg, Command};
 
 pub const REVIEW: Command = Command {
     name: "review",
-    usage: "  o review <PR 번호|주소> [--provider claude|codex|agy|devin] [--model M] [--effort E] [--profile project-o|own] [--post] [--dry-run] [--detach]
+    usage: "  o review <PR 번호|주소> [--provider claude|codex|agy|devin] [--model M] [--effort E] [--post] [--dry-run] [--detach]
                              지금 폴더 저장소의 PR을 gh로 읽어 에이전트 카드 하나로 검토 (파일 변경 없음)
                              --post: 끝나면 검토문을 PR 댓글로 게시 (승인·병합은 하지 않음)
                              --dry-run: 실행 없이 프롬프트 크기·고른 에이전트·정책 결과만 출력
@@ -57,7 +57,7 @@ fn review(home: &Path, args: &[String]) -> i32 {
         Ok(ctx) => ctx,
         Err(error) => return fail(&error.to_string()),
     };
-    let checked = check_plan(home, &input, &ctx, args.mode);
+    let checked = check_plan(home, &input, &ctx);
     let summary = || {
         let cut = if task.cut_files.is_empty() { String::new() } else { format!(", 잘린 파일 {}개", task.cut_files.len()) };
         let redacted = if task.redacted_lines > 0 { format!(", 정책 규칙으로 뺀 줄 {}개", task.redacted_lines) } else { String::new() };
@@ -110,15 +110,14 @@ fn review(home: &Path, args: &[String]) -> i32 {
             return fail(&format!("실행기를 시작하지 못했습니다: {error}"));
         }
         let message = format!(
-            "PR #{} 검토를 시작했습니다 · {provider}{} · 커밋 {}{}",
+            "PR #{} 검토를 시작했습니다 · {provider} · 커밋 {}{}",
             pr.number,
-            if args.mode.clean() { " (project_O 프로필)" } else { " (내 설정)" },
             review::short_sha(&pr.head_ref_oid),
             if args.post { " · 끝나면 PR 댓글로 게시 (그사이 새 커밋이 오면 게시하지 않음)" } else { "" }
         );
         println!(
             "{}",
-            json!({ "ok": true, "message": message, "runId": run_id, "pr": pr.number, "head": pr.head_ref_oid, "provider": provider, "post": args.post, "profile": args.mode.profile, "clean": args.mode.clean(), "events": events.to_string_lossy() })
+            json!({ "ok": true, "message": message, "runId": run_id, "pr": pr.number, "head": pr.head_ref_oid, "provider": provider, "post": args.post, "events": events.to_string_lossy() })
         );
         return 0;
     }

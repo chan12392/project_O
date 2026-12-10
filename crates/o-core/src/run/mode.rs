@@ -1,66 +1,16 @@
-//! project_O 프로필 사용 (ADR-0013): which agent profile a run's cards and the lead use.
-//!
-//! `project-o` (the default) is Project O's clean agent profiles (`agents::clean`): no
-//! personal hooks, global instructions, skills, MCP or memory. `own` is the person's
-//! normal CLI setup. The switch decides the profile only: the shared context section
-//! (`context::prepare`, ADR-0005) goes in either way unless `--no-context` asks otherwise,
-//! and the daily budget (blocking, effort lowering) follows its own switch (`usage::budget`).
-//! `LIMITS` and the guard rules apply the same either way. Pure.
+//! How a run's cards are set up (ADR-0013, ADR-0052): the shared context section
+//! (`context::prepare`, ADR-0005) and YOLO (ADR-0014). Every card and lead runs each CLI with
+//! the person's own setup: the project_O profile (`--profile`, `--clean`) was removed by
+//! ADR-0052, and those flags now fail with a message saying so. Records written before it may
+//! still carry a `profile`; it is read and ignored. `LIMITS` and the guard rules apply the same
+//! either way. Pure.
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Profile {
-    /// Project O's clean agent profiles.
-    #[default]
-    ProjectO,
-    /// The person's own CLI setup (skills, hooks, memory).
-    Own,
-}
-
-impl Profile {
-    pub fn parse(value: &str) -> Option<Profile> {
-        match value {
-            "project-o" => Some(Profile::ProjectO),
-            "own" => Some(Profile::Own),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Profile::ProjectO => "project-o",
-            Profile::Own => "own",
-        }
-    }
-
-    /// How people read it: "project_O 프로필" / "내 설정".
-    pub fn label(self) -> &'static str {
-        match self {
-            Profile::ProjectO => "project_O 프로필",
-            Profile::Own => "내 설정",
-        }
-    }
-
-    pub fn of_clean(clean: bool) -> Profile {
-        if clean {
-            Profile::ProjectO
-        } else {
-            Profile::Own
-        }
-    }
-
-    pub fn is_clean(self) -> bool {
-        self == Profile::ProjectO
-    }
-}
-
 /// What a run's cards get, captured in `RunInput`; the folder markers and `run.mode` record it for readers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "SavedRunMode")]
 pub struct RunMode {
-    pub profile: Profile,
     /// Earlier work of the project injected into each card's prompt (ADR-0005).
     pub context: bool,
     /// YOLO 모드 (ADR-0014): the cards (and the lead turn) run without permission prompts.
@@ -69,60 +19,63 @@ pub struct RunMode {
     pub yolo: bool,
 }
 
-impl RunMode {
-    /// A profile with the shared context on.
-    pub fn of(profile: Profile) -> RunMode {
-        RunMode { profile, context: true, yolo: false }
-    }
+/// `RunMode` as saved, with the `profile` a record from before ADR-0052 may hold (ignored).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedRunMode {
+    #[serde(default, rename = "profile")]
+    _profile: Option<serde::de::IgnoredAny>,
+    context: bool,
+    yolo: bool,
+}
 
-    /// Clean agent profiles (no personal harness).
-    pub fn clean(self) -> bool {
-        self.profile.is_clean()
+impl From<SavedRunMode> for RunMode {
+    fn from(saved: SavedRunMode) -> RunMode {
+        RunMode { context: saved.context, yolo: saved.yolo }
     }
 }
 
 impl Default for RunMode {
+    /// The shared context on, YOLO off.
     fn default() -> RunMode {
-        RunMode::of(Profile::ProjectO)
+        RunMode { context: true, yolo: false }
     }
 }
 
-/// `--profile project-o|own` (or `--profile=own`), `--clean` (the same as `--profile project-o`)
-/// and `--no-context` taken out of `args`: the run mode they make (project-o with context
-/// when unnamed) and the arguments left, in order.
+/// Why a removed option (`--profile`, `--profile=…`, `--clean`) is refused (ADR-0052); `None` for any other argument.
+pub fn removed_flag(arg: &str) -> Option<String> {
+    let name = if arg == "--clean" || arg == "--profile" {
+        arg
+    } else if arg.starts_with("--profile=") {
+        "--profile"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{name} 옵션은 삭제되었습니다(ADR-0052). project_O 프로필이 없어져 카드·총괄·검토는 항상 각 CLI의 내 설정으로 실행합니다. 이 옵션을 빼고 다시 실행하세요."
+    ))
+}
+
+/// The first removed option in `args` (`removed_flag`), as an error.
+pub fn reject_removed(args: &[String]) -> Result<(), String> {
+    match args.iter().find_map(|arg| removed_flag(arg)) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
+}
+
+/// `--no-context` taken out of `args`: the run mode it makes (context on when unnamed) and the
+/// arguments left, in order. A removed option (`--profile`, `--clean`) is an error.
 pub fn take_flags(args: &[String]) -> Result<(RunMode, Vec<String>), String> {
-    let mut profile = None;
+    reject_removed(args)?;
     let mut no_context = false;
     let mut rest = Vec::new();
-    let mut items = args.iter();
-    fn set(parsed: Profile, profile: &mut Option<Profile>) -> Result<(), String> {
-        if profile.is_some_and(|p| p != parsed) {
-            return Err("--profile(또는 --clean)을 서로 다르게 두 번 주었습니다".into());
+    for arg in args {
+        if arg == "--no-context" {
+            no_context = true;
+        } else {
+            rest.push(arg.clone());
         }
-        *profile = Some(parsed);
-        Ok(())
     }
-    while let Some(arg) = items.next() {
-        let value = match arg.as_str() {
-            "--clean" => {
-                set(Profile::ProjectO, &mut profile)?;
-                continue;
-            }
-            "--no-context" => {
-                no_context = true;
-                continue;
-            }
-            "--profile" => items.next().map(String::as_str).unwrap_or_default(),
-            other => match other.strip_prefix("--profile=") {
-                Some(value) => value,
-                None => {
-                    rest.push(arg.clone());
-                    continue;
-                }
-            },
-        };
-        let parsed = Profile::parse(value).ok_or_else(|| format!("--profile은 project-o 또는 own입니다: {value}"))?;
-        set(parsed, &mut profile)?;
-    }
-    Ok((RunMode { profile: profile.unwrap_or_default(), context: !no_context, yolo: false }, rest))
+    Ok((RunMode { context: !no_context, yolo: false }, rest))
 }

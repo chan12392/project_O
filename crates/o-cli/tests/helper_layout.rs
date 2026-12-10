@@ -20,7 +20,7 @@ fn desktop_host() {
     let project = project.to_string_lossy();
     let request = o_core::lead::SendRequest {
         project: &project, thread: None, provider: o_core::run::plan::ProviderId::Claude,
-        model: None, effort: Some("low"), text: "test", attach: &[], fresh: false, clean: None, yolo: false,
+        model: None, effort: Some("low"), text: "test", attach: &[], fresh: false, yolo: false,
     };
     let marker = base.join("provider-started");
     let spawn = move |_: &o_core::providers::LaunchSpec, cwd: &str| {

@@ -79,7 +79,7 @@ npm run check      # TypeScript
 
 ### Desktop app (`project_O.exe`)
 
-The Tauri 2 shell in `app/src-tauri`. It shows the same screens in a window and reads run records, usage and agent CLI state directly through `o-core`, using Tauri commands instead of the dev server's `/api`: `runs`, `usage`, `usage_refresh`, `agents_status`, `agent_install`, `agent_login`, `agent_setup`, `open_external`, `about`, `review`.
+The Tauri 2 shell in `app/src-tauri`. It shows the same screens in a window and reads run records, usage and agent CLI state directly through `o-core`, using Tauri commands instead of the dev server's `/api`: `runs`, `usage`, `usage_refresh`, `agents_status`, `agent_install`, `agent_login`, `open_external`, `about`, `review`.
 
 ```sh
 cd app
@@ -92,8 +92,8 @@ Windows installer (NSIS, includes `o.exe`): [docs/INSTALL.md](docs/INSTALL.md) �
 
 - Installing an agent runs the official npm package from the app (`npm install -g @anthropic-ai/claude-code`, `npm install -g @openai/codex`) only when the package exists and npm is on the PATH. Without npm it opens each company's official install instructions.
 - Logging in opens the official command in a new console window (`claude auth login`, `codex login`). Antigravity is not run from Project O, following the provider's policy.
-- Codex in the project_O profile has to pass a Windows sandbox check before it takes cards. Until then no Codex card starts; "Codex sandbox check" in the app (`o agents setup codex`) completes Codex's official sandbox setup without a window, then actually runs one command the way a card would (one model call). The record has to be checked again when the Codex version or the profile settings change (ADR-0040, revision 1).
-- The same actions from the CLI: `o agents status [--clean] --json`, `o agents install <id>`, `o agents open-login <id> [--clean]`, `o agents setup codex`, `o about --json`.
+- Cards and the lead run each CLI with this PC's usual settings and login. The separate project_O profile was removed ([ADR-0052](docs/decisions/0052-remove-project-o-profile.md)).
+- The same actions from the CLI: `o agents status --json`, `o agents install <id>`, `o agents open-login <id>`, `o about --json`.
 
 `?source=demo` replays records and `?source=live` picks the live ones. The dev server's `/api` shells out to `o runs --json` and `o usage`, and accepts only this PC's address and same-origin requests.
 
@@ -119,19 +119,18 @@ Every run leaves an `events.jsonl` (an append-only source record), and the scree
 | Command | What it does |
 |---|---|
 | `o check plan.json` | Policy check only |
-| `o dispatch [--profile project-o\|own] [--no-context] plan.json` | Checks, then runs in the background and prints the runId. The default is the project_O profile (clean agents); `own` uses this PC's usual CLI settings ([ADR-0013](docs/decisions/0013-profile-and-budget-switches.md)) |
+| `o dispatch [--no-context] plan.json` | Checks, then runs in the background and prints the runId. Cards use this PC's usual CLI settings ([ADR-0052](docs/decisions/0052-remove-project-o-profile.md)) |
 | `o status [runId]` | Per-card status |
 | `o events <runId> [--follow]` | Normalised events (JSONL) |
 | `o stop <runId>` | Stop a run |
 | `o msg send / read / post` | Team chat: cards message each other and the lead (`lead`) |
-| `o review <PR number\|URL> [--provider P] [--model M] [--effort E] [--profile project-o\|own] [--post] [--dry-run]` | Reads a PR of the repository in the current folder with `gh` and reviews it as one card (no file changes). `--post` posts the review as a PR comment — it does not approve or merge ([ADR-0006](docs/decisions/0006-pr-cross-review.md)) |
+| `o review <PR number\|URL> [--provider P] [--model M] [--effort E] [--post] [--dry-run]` | Reads a PR of the repository in the current folder with `gh` and reviews it as one card (no file changes). `--post` posts the review as a PR comment — it does not approve or merge ([ADR-0006](docs/decisions/0006-pr-cross-review.md)) |
 | `o usage [--json] [--cached]` | Subscription limits for the supported CLIs (Antigravity lookup held) |
 | `o budget [--json] [--cached] [--percent 12\|13\|14] [--on\|--off]` | Each agent's daily usage budget (12–14% of the weekly limit), speed and effort adjustment, budget on and off (below) |
 | `o runs --json` | Every run record (for the screens) |
 | `o hook` / `o scan --all\|--staged\|--pre-push` | Agent hook / policy scan |
 | `o sync-mirror <folder>` | Fast-forwards a mirror (the team uses `test_2`; other protected branches work too) — for the scheduled task |
-| `o agents path\|login\|shell\|doctor` | Clean agent profiles (below) |
-| `o agents status\|install\|open-login\|setup` / `o about` | Agent CLI install and login state, official install and login windows, profile setup and checks (Codex sandbox) / version and folder locations (the same actions as the desktop app) |
+| `o agents status\|install\|open-login` / `o about` | Agent CLI install and login state, official install and login windows / version and folder locations (the same actions as the desktop app) |
 
 ### Daily usage budget ([ADR-0004](docs/decisions/0004-daily-usage-budget.md), [ADR-0013](docs/decisions/0013-profile-and-budget-switches.md))
 
@@ -143,18 +142,8 @@ Each agent (provider) spends, per day, only 13% of its weekly (`seven_day`) limi
 - It can be turned off (Settings → Agents → daily usage budget, `o budget --off`; `dailyBudgetEnabled` in `settings.json`). With the budget off, nothing is blocked and no effort is lowered for it, and the number and the "today" ring read "budget off". Subscription limits, cooldown and `LIMITS` are unchanged.
 - `o _run` first refreshes the stored record of a supported provider when it is more than 10 minutes old. `o dispatch` does not refresh and checks against the stored record.
 
-### Clean agents (for testing)
+### How agents run ([ADR-0052](docs/decisions/0052-remove-project-o-profile.md))
 
-An official CLI with none of your personal harness — user hooks, global `AGENTS.md`/`CLAUDE.md`, skills, plugins, MCP servers, memory, user settings — used without touching your usual setup.
-
-| Command | What it does |
-|---|---|
-| `o agents path` | Profile location: `%LOCALAPPDATA%/project_O-agents/<claude\|codex\|agy>/home` |
-| `o agents login <claude\|codex\|opencode>` | Official login into that profile. Once per CLI |
-| `o agents shell <claude\|codex\|opencode> [args…]` | Runs the clean CLI interactively in the current folder |
-| `o agents doctor [--json]` | Checks login state and profile contamination (hooks, skills, MCP, global instructions). Exit code 0 when clean |
-| `o dispatch plan.json` (`--profile project-o`, same as `--clean`) | Runs this run's cards with the clean profile (the plan format is unchanged). This is the app's "use the project_O profile" |
-
-A clean run empties the environment down to the system defaults (PATH, SystemRoot, TEMP, APPDATA, LOCALAPPDATA, ProgramFiles and so on), points home (USERPROFILE/HOME) at the profile, and puts `CLAUDE_CONFIG_DIR` for Claude and `CODEX_HOME` for Codex inside the profile. Claude also reads instruction files in the folders above its start folder, so the profile settings (`claudeMdExcludes`) drop the `AGENTS.md`/`CLAUDE.md` in the home folder. Other instruction files higher up are reported by `doctor` — keep test projects outside the home folder. Orca terminals add their own hooks, so use `o agents shell` or an ordinary terminal instead.
+Cards, the lead, PR reviews and Graph Deep run each official CLI with this PC's usual settings and login, so your own hooks, skills, MCP servers, memory and global instructions apply. What O still enforces: Claude cards leave out project settings (`--setting-sources user`) and get the O guard hook; Codex in the default mode runs with hooks off and refuses project `.codex/config.toml`; OpenCode cards without YOLO refuse project config. The old project_O profile (`--profile`, `--clean`, `o agents path|login|shell|doctor|setup`) is gone, and the old options now end with an error. Delete `%LOCALAPPDATA%/project_O-agents` by hand if you no longer need it.
 
 The plan format and how the lead agent uses it are in [skills/o/SKILL.md](skills/o/SKILL.md). To use it from Claude Code, copy or link this folder to `~/.claude/skills/o`.

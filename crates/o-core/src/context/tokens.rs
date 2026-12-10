@@ -1,9 +1,9 @@
 //! `o tokens`: what cards spent, from the `card.usage` events in the run index,
 //! grouped by how the run was set up, so the default harness can be compared
-//! with clean agents that get only the shared context.
+//! with clean agents that got only the shared context.
 //!
-//! A card's group is its run's mode (`o dispatch` or `o dispatch --clean`, the
-//! run folder's `clean` marker) and whether the card got a context section
+//! A card's group is its run's mode (the run folder's `clean` marker, written by
+//! `o dispatch --clean` before ADR-0052 removed it; new runs are never clean) and whether the card got a context section
 //! (`run.context` names it). Missing or partial usage remains visible separately.
 
 use std::collections::BTreeMap;
@@ -97,7 +97,7 @@ pub struct Group {
 pub struct Compare {
     /// The default harness without shared context (`o dispatch --no-context`, or runs before it existed).
     pub baseline: Option<Group>,
-    /// Clean agents with the shared context (`o dispatch --clean`).
+    /// Clean agents with the shared context (`o dispatch --clean`, runs before ADR-0052).
     pub shared: Option<Group>,
 }
 

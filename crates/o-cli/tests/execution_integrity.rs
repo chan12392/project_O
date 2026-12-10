@@ -1,6 +1,6 @@
 use std::{fs, io::{Read, Write}, path::Path, process::{Command, Stdio}, thread, time::{Duration, Instant}};
 use chrono::Utc;
-use o_core::run::{events::OEvent, input::{self, RunInput}, mode::{Profile, RunMode}, plan::Plan, runner, store};
+use o_core::run::{events::OEvent, input::{self, RunInput}, mode::RunMode, plan::Plan, runner, store};
 use o_core::sys::proc;
 use serde_json::{json, Value};
 
@@ -60,7 +60,7 @@ fn main() {
     let home = store::default_home();
     assert!(home.starts_with(&root), "fixture must not use operational state: {}", home.display());
     let plan: Plan = serde_json::from_value(json!({"title":"Approved","project":project,"cards":[{"id":"a","provider":"claude","model":"sonnet","effort":"medium","task":"approved task"}]})).unwrap();
-    let mode = RunMode { profile:Profile::Own, context:false, yolo:false };
+    let mode = RunMode { context:false, yolo:false };
     let approved = RunInput::new(&home, "immutable", &plan, mode, true, true);
     runner::prepare_isolated(&home, approved.id(), &plan, &mode).unwrap();
     let run = store::run_dir(&home, approved.id());
@@ -78,7 +78,7 @@ fn main() {
     assert_ne!(launched["cwd"], json!(project));
     assert_eq!(launched["profile"], json!(root.join("own-profile")));
     let events = store::read_event_values(&home, approved.id());
-    assert!(events.iter().any(|e| e["t"] == "run.mode" && e["yolo"] == false && e["profile"] == "own" && e["context"] == false && e["scheduled"] == true), "{events:?}");
+    assert!(events.iter().any(|e| e["t"] == "run.mode" && e["yolo"] == false && e.get("profile").is_none() && e["context"] == false && e["scheduled"] == true), "{events:?}");
     assert!(!events.iter().any(|e| e["t"] == "run.context"));
 
     for command in ["_run", "_run-approved", "_followup", "_followup-approved"] {
@@ -94,7 +94,7 @@ fn main() {
 
     let path = root.join("plan.json");
     fs::write(&path, serde_json::to_vec(&plan).unwrap()).unwrap();
-    let cli = proc::hide_window(Command::new(env!("CARGO_BIN_EXE_o")).arg("dispatch").arg(path).args(["--profile", "own", "--no-context", "--mode", "normal"])).output().unwrap();
+    let cli = proc::hide_window(Command::new(env!("CARGO_BIN_EXE_o")).arg("dispatch").arg(path).args(["--no-context", "--mode", "normal"])).output().unwrap();
     assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stderr));
     let dispatched: Value = serde_json::from_slice(&cli.stdout).unwrap();
     wait_done(&home, dispatched["runId"].as_str().unwrap());
@@ -108,7 +108,7 @@ fn main() {
     writeln!(fs::OpenOptions::new().append(true).open(o_core::lead::thread_dir(&home, &thread).join("events.jsonl")).unwrap(), "{}", serde_json::to_string(&event).unwrap()).unwrap();
     let denied = o_core::lead::dispatch(&home, &plan_id, mode, Some(&expected), &|_, _| panic!("a changed plan must not launch"));
     assert!(matches!(denied, Err(o_core::lead::DispatchError::Other(text)) if text.contains("계획과 현재 계획이 다릅니다")));
-    let mut stale_mode = proc::hide_window(Command::new(env!("CARGO_BIN_EXE_o")).args(["lead", "dispatch", &plan_id, "--expected-plan", "--profile", "own", "--mode", "yolo"]))
+    let mut stale_mode = proc::hide_window(Command::new(env!("CARGO_BIN_EXE_o")).args(["lead", "dispatch", &plan_id, "--expected-plan", "--mode", "yolo"]))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     stale_mode.stdin.take().unwrap().write_all(&serde_json::to_vec(&replaced).unwrap()).unwrap();
     let stale_mode = stale_mode.wait_with_output().unwrap();
@@ -118,7 +118,7 @@ fn main() {
     o_core::lead::dispatch(&home, &plan_id, mode, Some(&replaced), &|_, input| { *captured.lock().unwrap() = Some(input.clone()); Ok(()) }).ok().unwrap();
     let captured = captured.into_inner().unwrap().unwrap();
     assert_eq!(captured.plan().cards[0].task, "changed after display");
-    assert!(!captured.mode().yolo && !captured.mode().clean() && !captured.mode().context);
+    assert!(!captured.mode().yolo && !captured.mode().context);
     let thread = o_core::lead::new_thread(&home, plan.project.as_str()).unwrap();
     let plan_id = format!("{thread}-p1");
     replaced["project"] = json!(root.join("different-project"));

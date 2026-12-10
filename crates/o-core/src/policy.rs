@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::sys::js::{js_len, parse_time};
-use crate::run::mode::{Profile, RunMode};
 use crate::run::plan::{Card, Plan, ProviderId, CARD_FIELDS, PLAN_FIELDS};
 
 pub struct Limits {
@@ -93,9 +92,6 @@ pub struct PolicyContext {
     /// The folder a path names on disk (links, junctions and short names
     /// resolved), or the path itself when it cannot be resolved.
     pub resolve: Box<dyn Fn(&str) -> String>,
-    /// Why a provider's project_O profile cannot do a sandboxed card's work yet
-    /// (`agents::clean::profile_not_ready`, ADR-0040); `None` when it can.
-    pub profile_not_ready: Box<dyn Fn(ProviderId) -> Option<String>>,
     pub agy_workers_allowed: bool,
 }
 
@@ -275,17 +271,9 @@ pub fn check_plan(input: &Value, ctx: &PolicyContext) -> Checked {
     Checked { plan: Some(plan), violations: Vec::new(), notices: Vec::new() }
 }
 
-/// `check_plan` for a sandboxed run on `profile`.
-pub fn check_plan_for(input: &Value, ctx: &PolicyContext, profile: Profile) -> Checked {
-    check_plan_in(input, ctx, RunMode::of(profile))
-}
-
-/// `check_plan_for` in the run's mode: on the project_O profile with YOLO off, a card whose
-/// CLI's profile still needs its one-time setup (`ctx.profile_not_ready`, Codex's Windows
-/// sandbox) is refused too (rule `profile-not-ready`, ADR-0040): it would end "done" having
-/// changed nothing. YOLO cards run without the CLI's sandbox and are not refused for it.
-pub fn check_plan_in(input: &Value, ctx: &PolicyContext, mode: RunMode) -> Checked {
-    let profile = mode.profile;
+/// `check_plan` plus the rules that read more than one card: Antigravity work cards while
+/// they are off (ADR-0042) and the terminal-card model/effort notice.
+pub fn check_plan_in(input: &Value, ctx: &PolicyContext) -> Checked {
     let mut checked = check_plan(input, ctx);
     let cards = input.get("cards").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     for card in cards {
@@ -294,42 +282,10 @@ pub fn check_plan_in(input: &Value, ctx: &PolicyContext, mode: RunMode) -> Check
             checked.violations.push(Violation { rule: "provider-terms".into(), message: AGY_WORKERS_DISABLED.into(), card_id: card.get("id").and_then(Value::as_str).map(str::to_string) });
         }
     }
-    let named: Vec<_> = cards.iter().filter_map(|c| Some((c.get("id").and_then(Value::as_str).unwrap_or("?"), ProviderId::parse(c.get("provider")?.as_str()?)?))).collect();
     if cards.iter().any(|card| card.get("provider").and_then(Value::as_str).and_then(ProviderId::parse).is_some_and(|provider| crate::providers::get(provider).terminal_card()) && (card.get("model").is_some_and(|v| !v.is_null()) || card.get("effort").is_some_and(|v| !v.is_null()))) {
         checked.notices.push("터미널 카드는 model·effort를 적용하지 않습니다(CLI의 현재 설정으로 실행)".into());
     }
-    if profile.is_clean() && named.iter().any(|(_, provider)| *provider == ProviderId::Devin) {
-        checked.notices.push(crate::providers::devin::OWN_PROFILE_NOTICE.into());
-    }
-    let mut refused = profile_violations(named.iter().copied(), profile);
-    if profile.is_clean() && !mode.yolo {
-        let mut asked: HashMap<ProviderId, Option<String>> = HashMap::new();
-        for (id, provider) in named {
-            if let Some(why) = asked.entry(provider).or_insert_with(|| (ctx.profile_not_ready)(provider)) {
-                refused.push(Violation { rule: "profile-not-ready".into(), message: why.clone(), card_id: Some(id.to_string()) });
-            }
-        }
-    }
-    if !refused.is_empty() {
-        checked.plan = None;
-        checked.violations.extend(refused);
-    }
     checked
-}
-
-/// The cards (id, provider) `profile` cannot run, each with its CLI's reason (rule `profile-unsupported`).
-pub fn profile_violations<'a>(cards: impl IntoIterator<Item = (&'a str, ProviderId)>, profile: Profile) -> Vec<Violation> {
-    if !profile.is_clean() {
-        return Vec::new();
-    }
-    let mut found = Found::default();
-    for (id, provider) in cards {
-        if provider == ProviderId::Devin { continue; }
-        if let Some(why) = crate::providers::get(provider).profile_unsupported() {
-            found.add("profile-unsupported", why, Some(id));
-        }
-    }
-    found.0
 }
 
 /// Whether a folder may be a project: absolute, existing, not a protected mirror, and

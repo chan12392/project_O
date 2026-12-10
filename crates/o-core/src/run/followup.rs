@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::run::events::{CardInfo, CardStatus, OEvent};
 use crate::run::plan::{Card, Plan};
-use crate::run::mode::{Profile, RunMode};
+use crate::run::mode::RunMode;
 use crate::run::store::{self, is_clean, is_run_id, read_events, read_plan, run_dir, run_is_live};
 use crate::usage::fallback;
 
@@ -22,6 +22,8 @@ pub struct Target {
     /// The agent session to resume; `None` starts a fresh one in the same workspace, after a card
     /// whose runner died closed it mid-session (ADR-0039).
     pub session: Option<String>,
+    /// The run was made on the project_O profile (its `clean` marker, ADR-0052): such a card
+    /// is never continued, since its session lived in the removed profile.
     pub clean: bool,
 }
 
@@ -90,7 +92,7 @@ impl Input {
 
     pub(super) fn bind(&self, run: &mut super::input::RunInput, target: &Target) -> io::Result<()> {
         let [card] = run.plan.cards.as_mut_slice() else { return Err(io::Error::other("후속 작업 정보가 바뀌었습니다")) };
-        if card.id != target.card.id || run.plan.project != target.project || run.mode.clean() != target.clean || run.mode.yolo {
+        if card.id != target.card.id || run.plan.project != target.project || target.clean || run.mode.yolo {
             return Err(io::Error::other("후속 작업 정보가 바뀌었습니다"));
         }
         if card.provider == target.card.provider && card.model == target.card.model { return Ok(()); }
@@ -201,7 +203,8 @@ fn target_with_depth(home: &Path, run: &str, card_id: &str, depth: usize, source
     // A card that never reported a session cannot be continued, unless it is to start fresh.
     if session.is_none() && !fresh { return Err("이어갈 세션 ID가 없습니다".into()); }
     if session.as_deref().is_some_and(|session| !is_run_id(session)) { return Err("세션 ID가 올바르지 않습니다".into()); }
-    Ok(Target { card, project: plan.project, workspace, session, clean: source.clean })
+    if source.clean { return Err("project_O 프로필(ADR-0052로 삭제)로 실행한 작업은 이어갈 수 없습니다. 새 작업으로 보내세요".into()); }
+    Ok(Target { card, project: plan.project, workspace, session, clean: false })
 }
 
 /// The existing folder a path names, links resolved, in the plain form the rest of O uses
@@ -219,6 +222,7 @@ pub fn start(home: &Path, run: &str, card: &str, text: &str, spawn: &super::inpu
     let events = read_events(home, run);
     let running = live && !events.iter().any(|event| matches!(event, OEvent::CardEnd { card_id, .. } if card_id == card));
     let followup = Input::capture(home, run, card, running)?;
+    if followup.sources.iter().any(|source| source.clean) { return Err("project_O 프로필(ADR-0052로 삭제)로 실행한 작업은 이어갈 수 없습니다. 새 작업으로 보내세요".into()); }
     let source = followup.sources[0].plan.clone();
     let mut next_card = source.cards.into_iter().find(|item| item.id == card).ok_or("해당 작업을 찾지 못했습니다")?;
     if crate::providers::get(next_card.provider).terminal_card() { return Err("터미널 카드는 후속 지시를 받지 않습니다".into()); }
@@ -237,14 +241,13 @@ pub fn start(home: &Path, run: &str, card: &str, text: &str, spawn: &super::inpu
     let mut ctx = store::policy_context(home, Utc::now()).map_err(|e| e.to_string())?;
     // Queuing takes no execution slot; real active caps are checked again at launch.
     ctx.active_by_provider.clear();
-    let profile = Profile::of_clean(followup.sources[0].clean);
-    let checked = crate::policy::check_plan_for(&raw, &ctx, profile);
+    let checked = crate::policy::check_plan_in(&raw, &ctx);
     let plan = checked.plan.ok_or_else(|| checked.violations.iter().map(|v| v.message.as_str()).collect::<Vec<_>>().join(" / "))?;
     let id = store::new_run_id(Utc::now());
-    let mut input = super::input::RunInput::new(home, &id, &plan, RunMode { profile, context: true, yolo: false }, false, false);
+    let mut input = super::input::RunInput::new(home, &id, &plan, RunMode::default(), false, false);
     input.followup = Some(followup);
     store::create_run(home, &id, &plan).map_err(|e| e.to_string())?;
-    store::mark_mode(home, &id, &RunMode { profile, context: true, yolo: false }).map_err(|e| e.to_string())?;
+    store::mark_mode(home, &id, &RunMode::default()).map_err(|e| e.to_string())?;
     // Whether it waits behind a running card is decided now, not when its runner starts:
     // a stop recorded first must still cancel it (`runner::wait_for_followup`).
     if running { fs::write(run_dir(home, &id).join(QUEUED_BEHIND), "").map_err(|e| e.to_string())?; }
@@ -254,7 +257,7 @@ pub fn start(home: &Path, run: &str, card: &str, text: &str, spawn: &super::inpu
     for event in [
         OEvent::RunStart { at: at.clone(), run_id: id.clone(), title: plan.title.clone(), project: plan.project.clone(), cards: vec![CardInfo { id: item.id.clone(), provider: item.provider, label: Some(item.label()), role: item.role.clone(), model: item.model.clone(), effort: item.effort.clone() }] },
         OEvent::RunFollowup { at: at.clone(), source_run_id: run.into(), card_id: card.into() },
-        OEvent::RunMode { at: at.clone(), run_id: id.clone(), profile, context: true, yolo: false, scheduled: None },
+        OEvent::RunMode { at: at.clone(), run_id: id.clone(), profile: None, context: true, yolo: false, scheduled: None },
         OEvent::CardInput { at, card_id: card.into(), text: item.task.clone() },
     ] { store::append_event(home, &id, &event).map_err(|e| e.to_string())?; }
     if let Some(branch) = store::read_events(home, run).into_iter().rev().find_map(|event| match event {

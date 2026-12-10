@@ -1,7 +1,7 @@
 #[cfg(windows)]
 mod support;
 use std::{fs, path::PathBuf};
-use o_core::run::{mode::{Profile, RunMode}, plan::Plan, runner};
+use o_core::run::{mode::RunMode, plan::Plan, runner};
 #[cfg(windows)]
 use o_core::run::store;
 
@@ -21,7 +21,7 @@ fn fixture() -> (PathBuf, PathBuf, Plan) {
 #[test]
 fn preparation_refuses_unsafe_run_ids_without_creating_state() {
     let (home, _, plan) = fixture();
-    assert!(runner::prepare_isolated(&home, "../bad", &plan, &RunMode::of(Profile::Own)).is_err());
+    assert!(runner::prepare_isolated(&home, "../bad", &plan, &RunMode::default()).is_err());
     assert!(!home.exists());
 }
 
@@ -31,7 +31,7 @@ fn preparation_refuses_a_hard_link_without_creating_a_run() {
     let outside = home.parent().unwrap().join("outside.txt");
     fs::write(&outside, "private").unwrap();
     fs::hard_link(&outside, project.join("linked.txt")).unwrap();
-    let error = runner::prepare_isolated(&home, "run-1", &plan, &RunMode::of(Profile::Own)).unwrap_err();
+    let error = runner::prepare_isolated(&home, "run-1", &plan, &RunMode::default()).unwrap_err();
     assert!(error.to_string().contains("링크된 파일"));
     assert!(!home.exists());
     assert_eq!(fs::read_to_string(outside).unwrap(), "private");
@@ -51,15 +51,15 @@ fn normal_dispatch_preparation_runs_a_card_in_an_isolated_non_git_copy() {
     use std::sync::Arc;
     use o_core::run::events::{CardStatus, OEvent};
     let (home, project, plan) = fixture();
-    runner::prepare_isolated(&home, "run-1", &plan, &RunMode::of(Profile::Own)).unwrap();
+    runner::prepare_isolated(&home, "run-1", &plan, &RunMode::default()).unwrap();
     assert!(store::run_dir(&home, "run-1").join("isolated-worktrees").is_file());
     let spawner: Arc<runner::Spawner> = Arc::new(|_, cwd| {
         let mut command = support::fake_worker_launch()?;
         command.current_dir(cwd).args(["--exact", "fake_card", "--nocapture"]).env("O_DISPATCH_ISOLATION_FAKE", "1");
         Ok(command)
     });
-    let input = o_core::run::input::RunInput::new(&home, "run-1", &plan, RunMode::of(Profile::Own), true, false);
-    assert_eq!(runner::run_input(&input, None, spawner).unwrap(), CardStatus::Done);
+    let input = o_core::run::input::RunInput::new(&home, "run-1", &plan, RunMode::default(), true, false);
+    assert_eq!(runner::run_input(&input, spawner).unwrap(), CardStatus::Done);
     assert_eq!(fs::read_to_string(project.join("result.txt")).unwrap(), "original");
     let baseline: serde_json::Value = serde_json::from_slice(&fs::read(store::run_dir(&home, "run-1").join("workspace-baseline.json")).unwrap()).unwrap();
     assert_eq!(baseline["copySha256"].as_str().unwrap().len(), 64);

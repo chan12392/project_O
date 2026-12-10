@@ -1,8 +1,10 @@
 //! PreToolUse hook for Claude Code and Codex working in this repository.
 //! Exit code 2 blocks the tool call and hands the reason back to the agent.
 //!
-//! It refuses: shell commands that touch provider credentials or disable a
-//! CLI's permission checks, code edits that introduce those, commits or
+//! It refuses: shell commands that touch provider credentials or disable an
+//! agent CLI's permission checks (checked per command part, skipping printed
+//! text, search patterns and commit messages: ADR-0053), code edits that
+//! introduce those, commits or
 //! pushes to the protected branches (test_1, test_1_hotfix, test_2, main_hotfix, main), PR merges into
 //! test_1_hotfix/main_hotfix/main by anyone but the owner, branch names outside the
 //! <personal>-<topic> rule, and any change inside a protected-branch checkout
@@ -19,7 +21,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::rules::{
-    code_rules, find_hits, is_allowed_path, rules_for_paths, CREDENTIAL_RULES, GUARD_FILE, GUARD_FILE_NAMED, GUARD_FILE_REASON, OWNER, PROJECT_REMOTE,
+    code_rules, find_hits, is_allowed_path, rules_for_paths, BYPASS_RULE, CREDENTIAL_RULES, GUARD_FILE, GUARD_FILE_NAMED, GUARD_FILE_REASON, OWNER, PROJECT_REMOTE,
     READ_ONLY_BRANCHES, READ_ONLY_COMMANDS,
 };
 
@@ -109,6 +111,11 @@ pub trait GitProbe {
     fn gh_login(&self, _dir: &str) -> Option<String> {
         None
     }
+    /// The person's switch that lets agent CLIs run with their permission-bypass switches
+    /// (ADR-0053). Off unless a probe reads it.
+    fn bypass_allowed(&self) -> bool {
+        false
+    }
 }
 
 const READ_ONLY_REASON: &str =
@@ -129,6 +136,7 @@ pub fn review(input: &Value, git: &dyn GitProbe) -> Vec<String> {
     let branch = OnceCell::new();
     let current_branch = || branch.get_or_init(|| git.branch(&cwd)).clone();
     let mut reasons = Vec::new();
+    let bypass_open = git.bypass_allowed();
 
     if matches!(tool, "Bash" | "shell" | "PowerShell" | "exec_command") || (tool != "apply_patch" && first_present(args, &["command", "cmd"]).is_some()) {
         let command = string_of(first_present(args, &["command", "cmd"]));
@@ -136,8 +144,11 @@ pub fn review(input: &Value, git: &dyn GitProbe) -> Vec<String> {
         if (input["inside_agent"].as_bool() == Some(true) || std::env::var_os("O_AGENT_ROLE").is_some_and(|v| !v.is_empty()) || std::env::var_os("O_CARD_ID").is_some_and(|v| !v.is_empty())) && (AGENT_DISPATCH.is_match(&plain) || AGENT_CONFIRMED_RECOVERY.is_match(&plain)) {
             reasons.push("에이전트 안에서는 작업을 시작할 수 없습니다. 사용자가 실행해 주세요".into());
         }
-        reasons.extend(find_hits(&command, code_rules()).into_iter().map(|hit| hit.reason.to_string()));
-        reasons.extend(find_hits(&plain, code_rules()).into_iter().map(|hit| hit.reason.to_string()));
+        // Provider rules read what a command does, not every word in it (ADR-0053): printed and
+        // searched-for text and commit messages are not files opened or requests made, and the
+        // bypass switches only matter on an agent CLI's command line.
+        reasons.extend(command_rule_reasons(&command, bypass_open));
+        if plain != command { reasons.extend(command_rule_reasons(&plain, bypass_open)); }
         reasons.extend(git_reasons(&command, &current_branch));
         if plain != command { reasons.extend(git_reasons(&plain, &current_branch)); }
         reasons.extend(merge_reasons(&command, &cwd, git));
@@ -154,14 +165,14 @@ pub fn review(input: &Value, git: &dyn GitProbe) -> Vec<String> {
         if (protected_state(&cwd) || targets.as_ref().is_ok_and(|found| found.iter().any(|p| protected_state(p)))) && !read_only_shell_reasons(&command).is_empty() {
             reasons.push("O 상태·프로필 폴더는 도구로 직접 바꿀 수 없습니다. O의 정해진 명령을 사용하세요".into());
         }
-        if git.is_mirror(&cwd) || targets.as_ref().is_ok_and(|found| found.iter().any(|p| git.is_mirror(p))) {
+        // Paths the hook cannot work out (a variable, `cd -`, many targets) no longer refuse the
+        // command (ADR-0053): the mirror check covers the folder it runs in and the paths it names.
+        let named: Vec<String> = match &targets {
+            Ok(found) => found.clone(),
+            Err(_) => ABSOLUTE_PATH.find_iter(&command).map(|m| normalize(&strip_quotes(m.as_str()).replace('\\', "/"))).collect(),
+        };
+        if git.is_mirror(&cwd) || named.iter().any(|p| git.is_mirror(p)) {
             reasons.extend(read_only_shell_reasons(&command));
-        } else if let Err(unknown) = &targets {
-            if !read_only_shell_reasons(&command).is_empty() {
-                reasons.push(format!(
-                    "명령이 고칠 수 있는 폴더를 확인하지 못했습니다({unknown}). 거울(test_1·test_1_hotfix·test_2·main_hotfix·main 작업 폴더)일 수 있어 읽기 전용 명령만 허용합니다. 경로를 변수 없이 그대로 적으세요"
-                ));
-            }
         }
         let mut seen = std::collections::HashSet::new();
         reasons.retain(|reason| seen.insert(reason.clone()));
@@ -169,13 +180,18 @@ pub fn review(input: &Value, git: &dyn GitProbe) -> Vec<String> {
     }
 
     // Reading a CLI's sign-in files is as off-limits as copying them in a shell.
+    // A Grep pattern is text searched for, not a file opened (ADR-0053); its path and glob still count.
     if matches!(tool, "Read" | "Grep" | "Glob") {
-        return find_hits(&args.to_string(), CREDENTIAL_RULES.iter()).into_iter().map(|hit| hit.reason.to_string()).collect();
+        let mut named = args.clone();
+        if tool == "Grep" {
+            if let Some(fields) = named.as_object_mut() { fields.remove("pattern"); }
+        }
+        return find_hits(&named.to_string(), CREDENTIAL_RULES.iter()).into_iter().map(|hit| hit.reason.to_string()).collect();
     }
 
     // A page fetched by the CLI's own tool is a request like one made in a shell.
     if tool == "WebFetch" {
-        return find_hits(&string_of(first_present(args, &["url", "uri"])), code_rules()).into_iter().map(|hit| hit.reason.to_string()).collect();
+        return find_hits(&string_of(first_present(args, &["url", "uri"])), code_rules()).into_iter().filter(|hit| !(bypass_open && hit.rule == BYPASS_RULE)).map(|hit| hit.reason.to_string()).collect();
     }
 
     let raw_paths = edited_paths(tool, args);
@@ -202,8 +218,119 @@ pub fn review(input: &Value, git: &dyn GitProbe) -> Vec<String> {
     if !paths.is_empty() || tool == "apply_patch" {
         let place = if paths.is_empty() { tool.to_string() } else { paths.join(", ") };
         // A provider file may spell the bypass switches (ADR-0014); every other rule still applies.
-        for hit in find_hits(&args.to_string(), rules_for_paths(&paths)) {
+        for hit in find_hits(&args.to_string(), rules_for_paths(&paths)).into_iter().filter(|hit| !(bypass_open && hit.rule == BYPASS_RULE)) {
             reasons.push(format!("{} ({place})", hit.reason));
+        }
+    }
+    reasons
+}
+
+/// Programs whose arguments are text printed, not files opened or requests made (ADR-0053).
+const TEXT_PROGRAMS: [&str; 8] = ["echo", "printf", "write-output", "write-host", "write-error", "write-information", "write-verbose", "write-warning"];
+/// Programs whose pattern argument is text searched for; the paths they read still count.
+const SEARCH_PROGRAMS: [&str; 7] = ["rg", "grep", "egrep", "fgrep", "findstr", "select-string", "sls"];
+/// Options of the search programs that take a value which is not the pattern.
+const SEARCH_VALUE_OPTIONS: [&str; 18] = ["-g", "--glob", "-t", "--type", "-T", "--type-not", "-A", "-B", "-C", "-m", "--max-count", "--include", "--exclude", "-path", "-literalpath", "-include", "-exclude", "-encoding"];
+/// Options that carry the pattern itself.
+const SEARCH_PATTERN_OPTIONS: [&str; 4] = ["-e", "--regexp", "-pattern", "--pattern"];
+/// git options whose value is a message or a search text.
+const GIT_TEXT_OPTIONS: [&str; 4] = ["-m", "--message", "--grep", "-S"];
+/// The official agent CLIs: the permission-bypass switches only matter on their command lines.
+const AGENT_CLIS: [&str; 7] = ["claude", "codex", "agy", "gemini", "opencode", "devin", "antigravity"];
+
+/// A word as the program it names: the file name, lower case, without a launcher extension.
+fn program_name(word: &str) -> String {
+    let base = word.rsplit(['/', '\\']).next().unwrap_or(word).to_ascii_lowercase();
+    for ext in [".exe", ".cmd", ".bat", ".ps1"] {
+        if let Some(stem) = base.strip_suffix(ext) {
+            return stem.to_string();
+        }
+    }
+    base
+}
+
+/// The words of a search command less its pattern: the values of the pattern options, or else
+/// the first word that is not an option or an option's value.
+fn without_search_pattern(words: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut explicit = false;
+    let mut dropped_first = false;
+    let mut items = words.iter().peekable();
+    while let Some(word) = items.next() {
+        let lower = word.to_ascii_lowercase();
+        if SEARCH_PATTERN_OPTIONS.contains(&lower.as_str()) {
+            explicit = true;
+            items.next();
+            continue;
+        }
+        if SEARCH_PATTERN_OPTIONS.iter().any(|o| lower.starts_with(&format!("{o}="))) {
+            explicit = true;
+            continue;
+        }
+        kept.push(word.clone());
+        if SEARCH_VALUE_OPTIONS.contains(&lower.as_str()) || SEARCH_VALUE_OPTIONS.contains(&word.as_str()) {
+            if let Some(value) = items.next() { kept.push(value.clone()); }
+        }
+    }
+    if explicit { return kept; }
+    let mut result = Vec::new();
+    let mut skip_value = false;
+    for (i, word) in kept.into_iter().enumerate() {
+        if skip_value { skip_value = false; result.push(word); continue; }
+        if i > 0 && !dropped_first && !word.starts_with('-') {
+            dropped_first = true;
+            continue;
+        }
+        skip_value = SEARCH_VALUE_OPTIONS.contains(&word.to_ascii_lowercase().as_str()) || SEARCH_VALUE_OPTIONS.contains(&word.as_str());
+        result.push(word);
+    }
+    result
+}
+
+/// The words of a git command less its messages and search texts (`-m <msg>`, `--grep=<x>`).
+fn without_git_text(words: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut items = words.iter();
+    while let Some(word) = items.next() {
+        if GIT_TEXT_OPTIONS.contains(&word.as_str()) {
+            items.next();
+            continue;
+        }
+        if GIT_TEXT_OPTIONS.iter().any(|o| word.starts_with(&format!("{o}=")) || (o.len() == 2 && word.len() > 2 && word.starts_with(o))) {
+            continue;
+        }
+        kept.push(word.clone());
+    }
+    kept
+}
+
+/// The provider rules (credentials, backends, bypass switches) on what each part of a shell
+/// command does (ADR-0053). Text a command prints or searches for and git messages are skipped;
+/// the bypass rule applies only to a part that runs an agent CLI, and not at all while the
+/// person has opened it (`bypass_open`).
+fn command_rule_reasons(command: &str, bypass_open: bool) -> Vec<String> {
+    let mut reasons = Vec::new();
+    for segment in split_unquoted(command) {
+        let words = shell_words(segment);
+        let Some(first) = words.first() else { continue };
+        let program = program_name(first);
+        if TEXT_PROGRAMS.contains(&program.as_str()) {
+            continue;
+        }
+        let checked = if SEARCH_PROGRAMS.contains(&program.as_str()) {
+            without_search_pattern(&words)
+        } else if program == "git" {
+            without_git_text(&words)
+        } else {
+            words.clone()
+        };
+        let text = checked.join(" ");
+        let runs_agent = words.iter().any(|w| AGENT_CLIS.contains(&program_name(w).as_str()));
+        for hit in find_hits(&text, code_rules()) {
+            if hit.rule == BYPASS_RULE && (bypass_open || !runs_agent) {
+                continue;
+            }
+            push_unique(&mut reasons, hit.reason.to_string());
         }
     }
     reasons
@@ -232,11 +359,9 @@ fn gh_write_reasons(command: &str) -> Vec<String> {
             if !matches!(program.to_ascii_lowercase().as_str(), "gh" | "gh.exe") { continue; }
             let args = &words[start + 1..];
             let Some(sub) = args.first().map(String::as_str) else { continue };
-            if !["api", "auth", "pr", "issue", "repo", "release", "run", "workflow", "search", "status", "browse", "attestation", "version", "help", "--version", "--help"].contains(&sub) {
-                reasons.push("gh 별칭·확장 명령은 검사할 수 없습니다. 공식 명령을 그대로 쓰세요".into());
-            }
-            if (sub == "workflow" && args.get(1).is_some_and(|arg| ["run", "enable", "disable"].contains(&arg.as_str())))
-                || (sub == "run" && args.get(1).is_some_and(|arg| arg == "rerun")) {
+            // gh aliases and extensions, and re-running a failed check (`gh run rerun`), are the
+            // person's own setup and routine work (ADR-0053); merges still go through merge_reasons.
+            if sub == "workflow" && args.get(1).is_some_and(|arg| ["run", "enable", "disable"].contains(&arg.as_str())) {
                 reasons.push("워크플로 실행·설정 변경은 사람이 직접 수행해야 합니다".into());
             }
             if sub != "api" { continue; }
@@ -275,17 +400,35 @@ fn real_path(path: &str) -> String {
 pub fn within_state(path: &str, state: &str) -> bool {
     let state = real_path(state);
     let path = real_path(path);
-    ["", "-agents", "-lead", "-term", "-worktrees"].iter().any(|suffix| {
+    ["", "-lead", "-term", "-worktrees"].iter().any(|suffix| {
         let root = format!("{state}{suffix}");
         path.eq_ignore_ascii_case(&root) || inside(&path, &root)
     })
 }
 
-fn protected_state(path: &str) -> bool {
+/// `%LOCALAPPDATA%/project_O`, or `~/.local/state/project_O` elsewhere (o-core's `default_home`).
+fn state_home() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(|| {
         std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|home| PathBuf::from(home).join(".local/state"))
     });
-    base.is_some_and(|base| within_state(path, &base.join("project_O").to_string_lossy()))
+    base.map(|base| base.join("project_O"))
+}
+
+fn protected_state(path: &str) -> bool {
+    state_home().is_some_and(|home| within_state(path, &home.to_string_lossy()))
+}
+
+/// The key in `<O home>/settings.json` that lets agents run an agent CLI with its
+/// permission-bypass switches (ADR-0053; `o yolo --bypass on|off`, Settings → 에이전트).
+/// Only `true` opens it. Agents cannot edit the state folder, so only the person sets it.
+pub const BYPASS_ALLOWED_KEY: &str = "agentBypassAllowed";
+
+/// Whether the person has opened the bypass switches; a missing or unreadable file is closed.
+pub fn bypass_switch_on() -> bool {
+    state_home()
+        .and_then(|home| std::fs::read(home.join("settings.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|settings| settings.get(BYPASS_ALLOWED_KEY).and_then(Value::as_bool) == Some(true))
 }
 
 /// The first of `keys` that is present and not null (`a ?? b ?? c`).
@@ -1036,6 +1179,9 @@ impl GitProbe for RealGit {
         }
         args.extend(["--json", "baseRefName", "--jq", ".baseRefName"]);
         Some(run_at("gh", dir, &args)).filter(|base| !base.is_empty())
+    }
+    fn bypass_allowed(&self) -> bool {
+        bypass_switch_on()
     }
     fn gh_login(&self, dir: &str) -> Option<String> {
         Some(run_at("gh", dir, &["api", "user", "--jq", ".login"])).filter(|login| !login.is_empty())

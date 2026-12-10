@@ -27,11 +27,10 @@ export function tauriBackend(invoke: Invoke): Backend {
     scheduleCreate: (request) => invoke("schedule_create", { request }) as ReturnType<Backend["scheduleCreate"]>,
     scheduleDelete: (id) => invoke("schedule_delete", { id }) as Promise<void>,
     scheduleSetEnabled: (id, enabled) => invoke("schedule_set_enabled", { id, enabled }) as ReturnType<Backend["scheduleSetEnabled"]>,
-    agents: (clean) => invoke("agents_status", { clean }) as Promise<AgentStatus[]>,
+    agents: () => invoke("agents_status") as Promise<AgentStatus[]>,
   agentsCatalog: (refresh = false) => invoke("agents_catalog", { refresh }) as ReturnType<Backend["agentsCatalog"]>,
     install: (id) => invoke("agent_install", { id }) as Promise<ActionResult>,
-    login: (id, clean) => invoke("agent_login", { id, clean }) as Promise<ActionResult>,
-    setup: (id) => invoke("agent_setup", { id }) as Promise<ActionResult>,
+    login: (id) => invoke("agent_login", { id }) as Promise<ActionResult>,
     openTerminal: () => invoke("agent_terminal") as Promise<ActionResult>,
     // A refused link (http, or the browser failed) says why on screen even where the caller stays quiet.
     openExternal: (url) =>
@@ -45,7 +44,7 @@ export function tauriBackend(invoke: Invoke): Backend {
     installUpdate: (tag) => invoke("update_install", { tag }) as Promise<void>,
     cancelUpdate: () => invoke("update_cancel") as Promise<void>,
     updateStatus: () => invoke("update_status") as Promise<UpdateStatus>,
-    review: (project, pr, clean) => invoke("review", { project, pr, clean }) as Promise<ReviewStarted>,
+    review: (project, pr) => invoke("review", { project, pr }) as Promise<ReviewStarted>,
     issuesSearch: (repo, query) => invoke("issues_search", { repo, query }) as ReturnType<Backend["issuesSearch"]>,
     issuesList: (repo) => invoke("issues_list", { repo }) as ReturnType<Backend["issuesList"]>,
     issuesRecord: (finding) => invoke("issues_record", { finding }) as ReturnType<Backend["issuesRecord"]>,
@@ -61,7 +60,7 @@ export function tauriBackend(invoke: Invoke): Backend {
     fallback: () => invoke("fallback_get") as ReturnType<Backend["fallback"]>,
     setFallback: (settings) => invoke("fallback_set", { settings }) as ReturnType<Backend["setFallback"]>,
     yolo: () => invoke("yolo_get") as ReturnType<Backend["yolo"]>,
-    setYolo: (change) => invoke("yolo_set", { enabled: null, maxCards: null, perHour: null, dedupeMinutes: null, ...change }) as ReturnType<Backend["setYolo"]>,
+    setYolo: (change) => invoke("yolo_set", { enabled: null, bypass: null, maxCards: null, perHour: null, dedupeMinutes: null, ...change }) as ReturnType<Backend["setYolo"]>,
     tokens: async (project) => JSON.parse((await invoke("tokens", { project: project ?? null })) as string) as TokenReport,
     leadShow: (project, thread) => invoke("lead_show", { project: project ?? null, thread: thread ?? null }) as Promise<LeadShow>,
     leadNote: (threadId, change) => invoke("lead_note", { threadId, change }) as Promise<void>,
@@ -82,12 +81,11 @@ export function tauriBackend(invoke: Invoke): Backend {
         effort: r.effort ?? null,
         text: r.text,
         attachments: r.attachments,
-        clean: r.clean,
       }) as Promise<{
         threadId: string | null;
         events: LeadEvent[];
       }>,
-    leadDispatch: (planId, clean, yolo, expectedPlan) => invoke("lead_dispatch", { planId, clean, yolo, expectedPlan }) as Promise<LeadDispatched>,
+    leadDispatch: (planId, yolo, expectedPlan) => invoke("lead_dispatch", { planId, yolo, expectedPlan }) as Promise<LeadDispatched>,
     leadForward: (proposalId) => invoke("lead_forward", { proposalId }) as Promise<{ events: LeadEvent[] }>,
     leadDecide: (id, allow) => invoke("lead_decide", { id, allow }) as Promise<{ id: string; decision: "allow" | "deny" }>,
     leadStop: (project, thread) => invoke("lead_stop", { project: project ?? null, thread: thread ?? null }) as Promise<{ stopped: boolean }>,
@@ -108,14 +106,7 @@ export function tauriBackend(invoke: Invoke): Backend {
     graphView: (project) => invoke("graph_view", { project: project ?? null }) as Promise<GraphView>,
     graphOverallPart: (project) => invoke("graph_overall_part", { project }) as Promise<GraphView>,
     graphBuild: (project) => invoke("graph_build", { project }) as Promise<{ ok: boolean; output: string }>,
-    graphDeep: async (project, provider, model) =>
-      invoke("graph_deep", {
-        project,
-        provider: provider ?? null,
-        model: model ?? null,
-        // Read lazily: data/settings.ts touches window at import, and tests load this module under Node.
-        clean: (await import("../../data/settings.ts")).settingsNow().clean,
-      }) as Promise<GraphDeepResult>,
+    graphDeep: (project, provider, model) => invoke("graph_deep", { project, provider: provider ?? null, model: model ?? null }) as Promise<GraphDeepResult>,
     graphSettings: (change) => invoke("graph_settings", { change: change ?? null }) as Promise<GraphSettings>,
     dreamList: () => invoke("dream_list") as Promise<DreamList>,
     dreamRead: (path) => invoke("dream_read", { path }) as Promise<DreamPage>,

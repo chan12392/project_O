@@ -355,10 +355,9 @@ export const demoBackend: Backend = {
   ],
   install: async () => ({ ok: false, message: "미리보기에서는 설치하지 않습니다" }),
   login: async () => ({ ok: false, message: "미리보기에서는 연결하지 않습니다" }),
-  setup: async () => ({ ok: false, message: "미리보기에서는 에이전트를 설정하거나 점검하지 않습니다" }),
   openTerminal: async () => ({ ok: false, message: "미리보기에서는 터미널을 열 수 없습니다" }),
   openExternal: async (url) => void window.open(url, "_blank", "noopener"),
-  about: async () => ({ version: "preview", home: "%LOCALAPPDATA%\\project_O", agentsHome: "%LOCALAPPDATA%\\project_O-agents", commit: "", builtAt: "" }),
+  about: async () => ({ version: "preview", home: "%LOCALAPPDATA%\\project_O", commit: "", builtAt: "" }),
   checkUpdate: async () => ({ release: null, message: DESKTOP_UPDATES_ONLY }),
   pendingUpdate: async () => null,
   installUpdate: async () => { throw new Error(DESKTOP_UPDATES_ONLY); },
@@ -384,7 +383,7 @@ export const demoBackend: Backend = {
     Object.assign(demoFallback, settings);
     return { ...demoFallback };
   },
-  yolo: async () => ({ enabled: false, budgetEnabled: true, autoRun: { maxCards: 3, perHour: 2, dedupeMinutes: 30 } }),
+  yolo: async () => ({ enabled: false, budgetEnabled: true, autoRun: { maxCards: 3, perHour: 2, dedupeMinutes: 30 }, bypassAllowed: false }),
   setYolo: async () => { throw new Error("미리보기에서는 YOLO 설정을 바꾸지 않습니다"); },
   tokens: async () => ({
     groups: [DEMO_BASELINE, DEMO_SHARED],

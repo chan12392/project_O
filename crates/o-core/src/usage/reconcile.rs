@@ -70,8 +70,9 @@ fn reconcile(home: &Path, selected_run: Option<&str>, project: Option<&str>, app
             collector.resumed = dir.path().join("followup.json").exists();
             collector.source_end = raw.len() as u64;
             for line in raw.lines() { collector.observe(line); }
-            let root = crate::agents::clean::default_root();
-            let profile = accounting::profile(provider, store::is_clean(home, &id).then_some(root.as_path()));
+            // A run on the removed project_O profile (ADR-0052) kept its sessions in that profile;
+            // it is read against the CLI's own folder now, which may count less of a Codex tree.
+            let profile = accounting::profile(provider);
             let usage_id = format!("run:{id}:{card_id}:{provider}:1");
             let references = accounting::legacy_references(&events);
             let replaces = events.iter().enumerate().filter(|(_, e)| e["t"] == "card.usage" && e["cardId"] == card_id).filter_map(|(i, _)| references[i].clone()).collect();

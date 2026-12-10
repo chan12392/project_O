@@ -5,7 +5,7 @@
 //! - `run`: a plan's life — plan, events, runner, store, index, snapshot, team channel
 //! - `policy`: whether a plan or a team message may go (shared boundary)
 //! - `providers`: each official agent CLI behind one `Provider` table
-//! - `agents`: CLI install/sign-in status and clean test profiles
+//! - `agents`: CLI install/sign-in status and the API billing check
 //! - `usage`: subscription windows, their probes and the daily budget
 //! - `context`: shared session context and token report (ADR-0005)
 //! - `lead`: the lead chat — a read-only lead CLI proposes plans, the person dispatches (ADR-0008)

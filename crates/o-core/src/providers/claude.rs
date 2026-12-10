@@ -1,21 +1,17 @@
 //! Claude Code: `claude -p` with a stream-json stdout, the prompt on stdin.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
-use std::io;
-use std::path::Path;
 
 use serde_json::{json, Map, Value};
 
 use super::stream::{error_text, limit_from_text, num, tool_summary};
 use super::{opt, strings, LaunchSpec, LeadTurn, ModelChoice, Official, Provider, ReadLine, TeamChannel, AGENT_ONLY_COMMANDS, TEAM_COMMAND};
-use crate::agents::clean::{has_content, is_blank, read_json, LoginState, INSTRUCTION_FILES};
+use crate::agents::LoginState;
 use crate::agents::catalog::connection;
 use crate::context::CONTEXT_COMMAND;
 use crate::lead::approvals;
 use crate::run::events::StreamSignal;
 use crate::run::plan::{Card, Plan};
-use crate::run::store::to_pretty;
 use crate::sys::js::{coalesce, iso_from_secs, js_string};
 
 pub struct Claude;
@@ -218,77 +214,10 @@ impl Provider for Claude {
         let state = |logged_in: bool, detail: &str| Some(LoginState { logged_in: Some(logged_in), detail: detail.to_string() });
         match serde_json::from_str::<Value>(stdout.trim()).ok().and_then(|v| v.get("loggedIn").and_then(Value::as_bool)) {
             Some(true) => state(true, "로그인됨"),
-            Some(false) => state(false, "로그인 안 됨 — o agents login claude"),
+            Some(false) => state(false, "로그인 안 됨 — o agents open-login claude"),
             None => None,
         }
     }
-
-    fn clean_env(&self, home: &Path) -> (&'static str, String) {
-        ("CLAUDE_CONFIG_DIR", home.join(".claude").to_string_lossy().into_owned())
-    }
-
-    /// Claude's only file in a clean profile: its settings.
-    fn prepare_profile(&self, home: &Path, real_home: &Path) -> io::Result<()> {
-        let settings = home.join(".claude").join("settings.json");
-        if !settings.exists() {
-            fs::create_dir_all(home.join(".claude"))?;
-            fs::write(settings, to_pretty(&settings_for(real_home))?)?;
-        }
-        Ok(())
-    }
-
-    fn inspect_profile(&self, home: &Path, flag: &mut dyn FnMut(bool, String)) {
-        let dir = home.join(".claude");
-        match read_json(&dir.join("settings.json")) {
-            None => flag(true, "settings.json이 없음 (홈 폴더 지시 파일 제외 설정이 빠짐)".into()),
-            Some(Err(error)) => flag(true, error),
-            Some(Ok(settings)) => {
-                let keys: Vec<&String> = settings.as_object().map(|o| o.keys().collect()).unwrap_or_default();
-                flag(keys.iter().any(|k| *k == "hooks"), "settings.json에 hooks가 있음".into());
-                let extra: Vec<&str> = keys.iter().map(|k| k.as_str()).filter(|k| *k != "claudeMdExcludes" && *k != "hooks").collect();
-                flag(!extra.is_empty(), format!("settings.json에 예상 밖 설정: {}", extra.join(", ")));
-            }
-        }
-        for name in ["skills", "plugins", "agents", "commands", "rules"] {
-            flag(has_content(&dir.join(name)), format!("{} 폴더에 내용이 있음", dir.join(name).to_string_lossy()));
-        }
-        for name in ["CLAUDE.md", "AGENTS.md"] {
-            flag(dir.join(name).exists(), format!("전역 지시 파일이 있음: {}", dir.join(name).to_string_lossy()));
-        }
-        for state in [dir.join(".claude.json"), home.join(".claude.json")] {
-            match read_json(&state) {
-                Some(Ok(value)) => flag(mcp_in_state(&value), format!("{}에 mcpServers가 있음", state.to_string_lossy())),
-                Some(Err(error)) => flag(true, error),
-                None => {}
-            }
-        }
-    }
-}
-
-/// Claude's only settings in a clean profile: skip the real home's instruction
-/// files, which it would otherwise read for any project under the home folder.
-/// Claude matches these globs against `/`-separated absolute paths; a linked
-/// file is listed by its target as well.
-fn settings_for(real_home: &Path) -> Value {
-    let slashes = |p: &Path| p.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/");
-    let mut excludes = Vec::new();
-    for name in INSTRUCTION_FILES {
-        let file = real_home.join(name);
-        excludes.push(slashes(&file));
-        if let Ok(target) = fs::canonicalize(&file) {
-            let target = slashes(&target);
-            if !excludes.contains(&target) {
-                excludes.push(target);
-            }
-        }
-    }
-    excludes.push(format!("{}/.claude/rules/**", slashes(real_home).trim_end_matches('/')));
-    json!({ "claudeMdExcludes": excludes })
-}
-
-fn mcp_in_state(state: &Value) -> bool {
-    let servers = |v: &Value| v.get("mcpServers").is_some_and(|s| !is_blank(s));
-    servers(state) || state.get("projects").and_then(Value::as_object).is_some_and(|p| p.values().any(servers))
 }
 
 /// Tool calls whose result is still awaited, at most.

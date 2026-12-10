@@ -40,7 +40,7 @@ project_O 데스크톱 앱(`project_O.exe`)과 `o` CLI(`o.exe`)를 설치 파일
 |---|---|---|
 | `%LOCALAPPDATA%\Programs\project_O` | 앱 폴더: `project_O.exe`, `o.exe`, `grafly.cmd`, `grafly/`, `uninstall.exe` | 삭제 |
 | `%LOCALAPPDATA%\project_O` | O 상태 폴더(실행 기록·`o.db`·설정·하위 첨부, `store::default_home()`) | 데이터 삭제 선택 시만 삭제 |
-| `%LOCALAPPDATA%\project_O-agents` | 깨끗한 에이전트 프로필과 그 CLI의 로그인(`clean::default_root()`) | 데이터 삭제 선택 시만 삭제 |
+| `%LOCALAPPDATA%\project_O-agents` | 예전 project_O 프로필과 그 CLI의 로그인. ADR-0052 이후 O가 쓰지 않으며 있으면 남아 있다 | 데이터 삭제 선택 시만 삭제 |
 | `%LOCALAPPDATA%\project_O-lead` | 총괄 채팅에 첨부한 이미지·문서 (ADR-0008) | 데이터 삭제 선택 시만 삭제 |
 | `%LOCALAPPDATA%\project_O-term` | 터미널 카드의 과제·전달 기록·완료 문서 (ADR-0042) | 데이터 삭제 선택 시만 삭제 |
 | `%LOCALAPPDATA%\local.project-o.desktop`, `%APPDATA%\local.project-o.desktop` | 창(WebView2) 데이터·앱 설정 | 데이터 삭제 선택 시만 삭제 |
@@ -115,7 +115,7 @@ Start-Process -FilePath ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Cur
 | 설치 폴더 | `%LOCALAPPDATA%\Programs\project_O` (`/D=`로 바꾼 경우 그 폴더) |
 | 제거 레지스트리 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\project_O` — `UninstallString` = `"<설치 폴더>\uninstall.exe"`, `InstallLocation`, `DisplayVersion` |
 | 설치 위치 기억 | `HKCU\Software\Project O\project_O`의 기본값. 다음 설치가 이 폴더를 쓴다. 일반 제거는 남기고 "앱 데이터 삭제"를 고를 때만 지운다 |
-| 상태 폴더 | `%LOCALAPPDATA%\project_O`(`store::default_home()`), `%LOCALAPPDATA%\project_O-agents`(깨끗한 에이전트), `%LOCALAPPDATA%\project_O-lead`(총괄 첨부·계획), `%LOCALAPPDATA%\project_O-term`(터미널 카드), `%LOCALAPPDATA%\local.project-o.desktop`(WebView2, 식별자 이름) |
+| 상태 폴더 | `%LOCALAPPDATA%\project_O`(`store::default_home()`), `%LOCALAPPDATA%\project_O-agents`(예전 project_O 프로필, ADR-0052 이후 쓰지 않음), `%LOCALAPPDATA%\project_O-lead`(총괄 첨부·계획), `%LOCALAPPDATA%\project_O-term`(터미널 카드), `%LOCALAPPDATA%\local.project-o.desktop`(WebView2, 식별자 이름) |
 | 릴리스 | `.github/workflows/release.yml`: `test_1` push·`test_1`에서의 수동 실행(다른 ref에서 실행하면 job이 건너뛰어 아무것도 게시하지 않음) → `guard.yml` 전체 검사 → 빌드(서명 비밀이 있으면 서명) → 설치 연기 시험 → 빌드 증명(`actions/attest-build-provenance`) → 태그 `test_1-<yyyyMMdd(UTC)>-<sha7>` 프리릴리스, 첨부 `project_O_<앱 버전>_x64-setup.exe`, 아티팩트 `project_O-setup`. 같은 날 같은 커밋을 다시 돌리면 파일만 바꾼다 |
 | 버전 | 앱 버전은 `app/src-tauri/Cargo.toml`의 `version`(현재 0.3.0)과 `app/package.json`. 크레이트는 워크스페이스 버전을 따른다 |
 

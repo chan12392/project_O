@@ -24,12 +24,9 @@ pub const CHECK: Command = Command {
 
 pub const DISPATCH: Command = Command {
     name: "dispatch",
-    usage: "  o dispatch [--profile project-o|own] [--no-context] [--mode yolo|normal] [plan.json|-]
+    usage: "  o dispatch [--no-context] [--mode yolo|normal] [plan.json|-]
                              정책·작업 폴더 검사 후 카드별로 분리해 백그라운드 실행, runId 출력
-                             --profile (project_O 프로필 사용, 기본 project-o — ADR-0013):
-                               project-o: 카드를 O의 깨끗한 에이전트 프로필로 실행 (o agents)
-                               own      : 이 PC의 평소 CLI 설정(스킬·훅·메모리) 그대로
-                             --clean: --profile project-o와 같음
+                             카드는 각 CLI를 이 PC의 평소 설정 그대로 실행 (--profile·--clean은 ADR-0052로 삭제)
                              --no-context: 이전 작업 컨텍스트를 카드에 넣지 않음 (토큰 A/B 기준선)
                              --mode yolo|normal: 이 실행만 YOLO 모드 켜기·끄기 (주지 않으면 o yolo 설정, ADR-0014)
                              하루 사용 예산(차단·effort 낮춤)은 o budget --on|--off로 따로 정함",
@@ -92,7 +89,7 @@ fn check(home: &Path, path: Option<&str>, dispatch: bool, mode: RunMode, as_json
         Ok(ctx) => ctx,
         Err(error) => return fail(&error.to_string()),
     };
-    let checked = check_plan(home, &input, &ctx, mode);
+    let checked = check_plan(home, &input, &ctx);
     for notice in &checked.notices { eprintln!("{notice}"); }
     let Some(plan) = checked.plan else {
         if dispatch {
@@ -129,7 +126,7 @@ fn check(home: &Path, path: Option<&str>, dispatch: bool, mode: RunMode, as_json
     let cards: Vec<&str> = plan.cards.iter().map(|c| c.id.as_str()).collect();
     println!(
         "{}",
-        json!({ "runId": run_id, "events": events.to_string_lossy(), "cards": cards, "isolated": true, "profile": mode.profile, "clean": mode.clean(), "context": mode.context, "yolo": mode.yolo, "notices": checked.notices })
+        json!({ "runId": run_id, "events": events.to_string_lossy(), "cards": cards, "isolated": true, "context": mode.context, "yolo": mode.yolo, "notices": checked.notices })
     );
     0
 }

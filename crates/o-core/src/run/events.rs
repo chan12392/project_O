@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::policy::Violation;
 use crate::sys::js::ser_num;
-use crate::run::mode::Profile;
 use crate::run::plan::ProviderId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,14 +165,16 @@ pub enum OEvent {
     /// budget read again since dispatch). `run.end failed` follows.
     #[serde(rename = "run.blocked")]
     RunBlocked { at: String, run_id: String, violations: Vec<Violation> },
-    /// How the run's cards are set up (project_O 프로필 사용, ADR-0013), right after `run.start`:
-    /// the profile (`project-o` is the clean one `o tokens` groups as clean) and whether the
-    /// shared context is on, and YOLO 모드 (ADR-0014; absent in runs from before it: off).
+    /// How the run's cards are set up (ADR-0013), right after `run.start`: whether the shared
+    /// context is on, and YOLO 모드 (ADR-0014; absent in runs from before it: off). Runs from
+    /// before ADR-0052 also carry a `profile` ("project-o" or "own"), which is kept as written
+    /// so old records round-trip unchanged but never acted on; new runs leave it out.
     #[serde(rename = "run.mode")]
     RunMode {
         at: String,
         run_id: String,
-        profile: Profile,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
         context: bool,
         #[serde(default)]
         yolo: bool,

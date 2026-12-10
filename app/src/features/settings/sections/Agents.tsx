@@ -1,7 +1,7 @@
 import { Bot, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { lastProject, updateSettings, useSettings } from "../../../data/settings.ts";
+import { lastProject } from "../../../data/settings.ts";
 import { MODEL_ID } from "../../../../../src/core/lead.ts";
 import type { AgentId, FallbackSettings } from "../../../platform/backend/index.ts";
 import { errorText } from "../../../lib/format.ts";
@@ -10,47 +10,21 @@ import { BUTTON_SECONDARY, Segmented, SettingsRow, SubHeading, Switch } from "..
 import { TERM_DESKTOP_ONLY } from "../../../../../src/core/terminal.ts";
 import { ExternalAnchor } from "../../../ui/ExternalAnchor.tsx";
 import { AgentList, useAgents } from "../AgentSetup.tsx";
-import { Path, Rows, Section, type SettingsSectionDef } from "../Section.tsx";
+import { Rows, Section, type SettingsSectionDef } from "../Section.tsx";
 
 export const AGENTS_SECTION = {
   id: "agents",
   title: "에이전트",
   icon: Bot,
-  render: ({ api, about, onOnboarding }) => <AgentsSection api={api} agentsHome={about.data?.agentsHome} onOnboarding={onOnboarding} />,
+  render: ({ api, onOnboarding }) => <AgentsSection api={api} onOnboarding={onOnboarding} />,
 } as const satisfies SettingsSectionDef;
 
-function AgentsSection({ api, agentsHome, onOnboarding }: { api: Backend; agentsHome?: string; onOnboarding: () => void }) {
-  const settings = useSettings();
-  const agents = useAgents(api, settings.clean);
+function AgentsSection({ api, onOnboarding }: { api: Backend; onOnboarding: () => void }) {
+  const agents = useAgents(api);
   const billing = useBilling(api);
   return (
-    <Section title="에이전트" description="작업카드를 맡을 공식 CLI의 설치·연결 상태와 실행 프로필입니다.">
+    <Section title="에이전트" description="작업카드를 맡을 공식 CLI의 설치·연결 상태입니다. 작업카드와 총괄은 이 PC의 평소 CLI 설정 그대로 실행됩니다.">
       <Rows>
-        <SettingsRow
-          id="clean-label"
-          label="project_O 프로필 사용"
-          description={
-            <>
-              켜면 작업카드와 총괄을 Project O의 깨끗한 에이전트 프로필로 실행합니다(개인 훅·전역 지침·스킬·플러그인·MCP·메모리 없음). 끄면 이 PC의 평소 CLI 설정 그대로 실행합니다. Antigravity 터미널 카드와 Devin 카드는 어느 쪽이든 평소 설정으로 실행됩니다. 이전 작업 컨텍스트 공유와 보안 규칙은 어느 쪽이든 같습니다. 아래 에이전트 CLI의 설치·로그인 확인과 연결도 이 선택의 프로필로 합니다.
-              <span className="mt-1 block text-2xs">
-                프로필에 개인 설정이 섞였는지 검사하는 기능은 아직 앱에 없습니다. 개발자는 터미널의{" "}
-                <code className="rounded bg-muted px-1 py-0.5 font-mono text-2xs text-foreground">o agents doctor</code>로 볼 수 있습니다.
-              </span>
-            </>
-          }
-          control={<Switch checked={settings.clean} onChange={(clean) => updateSettings({ clean })} labelledBy="clean-label" />}
-        />
-        <SettingsRow
-          label="프로필 위치"
-          description={
-            settings.clean ? (
-              agentsHome ? <Path path={agentsHome} /> : "이 화면에서는 확인할 수 없습니다."
-            ) : (
-              "내 설정: 각 CLI의 평소 프로필을 씁니다."
-            )
-          }
-          control={null}
-        />
         <BudgetRows api={api} />
         <RamRows api={api} />
         <BillingRow billing={billing} />
@@ -83,7 +57,6 @@ function AgentsSection({ api, agentsHome, onOnboarding }: { api: Backend; agents
 const catalogCache = new WeakMap<Backend, AgentCatalogEntry[]>();
 
 function FallbackRows({ api }: { api: Backend }) {
-  const { clean } = useSettings();
   const [saved, setSaved] = useState<FallbackSettings>();
   const [provider, setProvider] = useState<AgentId | "">("");
   const [model, setModel] = useState("");
@@ -105,9 +78,9 @@ function FallbackRows({ api }: { api: Backend }) {
     let current = true;
     setModels(undefined);
     setModelError("");
-    if (provider) api.leadModels(provider, { clean, project }).then((value) => current && setModels(value), (e) => current && setModelError(errorText(e)));
+    if (provider) api.leadModels(provider, { project }).then((value) => current && setModels(value), (e) => current && setModelError(errorText(e)));
     return () => { current = false; };
-  }, [api, provider, clean, project]);
+  }, [api, provider, project]);
   const save = async (enabled: boolean, target = provider && model.trim() ? { provider, model: model.trim() } : null) => {
     if (enabled && !target) { setError("대체 에이전트와 모델을 먼저 선택하세요."); return; }
     if (target && !MODEL_ID.test(target.model)) { setError("대체 모델 ID는 영문·숫자로 시작하는 80자 이내 값이어야 합니다."); return; }
@@ -124,7 +97,7 @@ function FallbackRows({ api }: { api: Backend }) {
         {error && <span id="fallback-error" role="alert" className="mt-1 block text-destructive">{error} {!saved && <button type="button" onClick={() => setAttempt((n) => n + 1)} className="underline focus-ring">다시 읽기</button>}</span>}
       </>
     } control={<Switch checked={saved?.enabled ?? false} onChange={(enabled) => void save(enabled, enabled ? undefined : saved?.target ?? null)} labelledBy="fallback-label" disabled={!saved || busy} />} />
-    <SettingsRow label="대체 에이전트·모델" description="총괄을 지원하지 않는 에이전트는 작업카드만 이어갈 수 있습니다. 원래 effort·실행 프로필·승인 방식을 유지하며 시작 직전에 대상의 준비 상태와 예산을 다시 확인합니다." control={
+    <SettingsRow label="대체 에이전트·모델" description="총괄을 지원하지 않는 에이전트는 작업카드만 이어갈 수 있습니다. 원래 effort·승인 방식을 유지하며 시작 직전에 대상의 준비 상태와 예산을 다시 확인합니다." control={
       <div className="flex w-full max-w-sm flex-col gap-2">
         <select aria-label="대체 에이전트" value={provider} disabled={!saved || busy} onChange={(e) => { setProvider(e.target.value as AgentId | ""); setModel(""); }} className={field}>
           <option value="">에이전트 선택</option><option value="claude">Claude Code</option><option value="codex">Codex</option><option value="opencode">OpenCode (카드)</option><option value="devin">Devin (카드)</option>
@@ -169,7 +142,7 @@ function AgentCatalog({ api }: { api: Backend }) {
     {error && <p role="alert" className="text-sm text-destructive">목록을 읽지 못했습니다: {error}</p>}
     {checking && entries.length === 0 && <p role="status" className="text-sm text-muted-foreground">감지하는 중입니다</p>}
     {entries.length > 0 && <ul className="mt-3 divide-y rounded-lg border">{entries.map((entry) => <li key={entry.id} className="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
-      <div><p className="text-sm font-medium">{entry.name}</p><p className="text-xs text-muted-foreground">{entry.detected ? entry.version ?? "감지됨" : "설치되지 않음"} · {entry.status === "connected" ? "연결 지원" : entry.status === "planned" ? "연결 예정" : "지원하지 않음"}{entry.profileSupported ? "" : " · 프로필 미지원"}</p><p className="mt-1 text-xs text-muted-foreground">{entry.note}</p></div>
+      <div><p className="text-sm font-medium">{entry.name}</p><p className="text-xs text-muted-foreground">{entry.detected ? entry.version ?? "감지됨" : "설치되지 않음"} · {entry.status === "connected" ? "연결 지원" : entry.status === "planned" ? "연결 예정" : "지원하지 않음"}</p><p className="mt-1 text-xs text-muted-foreground">{entry.note}</p></div>
       {entry.installUrl && <button type="button" className={BUTTON_SECONDARY} onClick={() => void api.openExternal(entry.installUrl!)}>공식 설치 안내</button>}
     </li>)}</ul>}
   </div>;
@@ -375,6 +348,11 @@ function YoloRows({ api }: { api: Backend }) {
       {error && <span role="alert" className="block text-destructive">{error}</span>}
     </>} control={<Switch checked={report?.enabled ?? false} disabled={!report || busy} labelledBy="yolo-label" onChange={(enabled) => {
       if (!enabled || window.confirm("YOLO를 켜면 승인 없이 파일 수정과 명령 실행이 가능합니다. CLI에서는 조건에 따라 계획이 자동 실행될 수 있습니다. 켜시겠습니까?")) void save({ enabled });
+    }} />} />
+    <SettingsRow id="bypass-label" label="권한 우회 옵션 허용" description={<>
+      켜면 에이전트가 Claude·Codex 같은 에이전트 CLI를 권한 확인 없이 실행하는 명령을 가드가 막지 않습니다. 기본은 꺼짐이며 사람만 바꿀 수 있습니다(ADR-0053).
+    </>} control={<Switch checked={report?.bypassAllowed ?? false} disabled={!report || busy} labelledBy="bypass-label" onChange={(bypass) => {
+      if (!bypass || window.confirm("켜면 에이전트가 다른 에이전트 CLI를 권한 확인 없이 실행할 수 있습니다. 켜시겠습니까?")) void save({ bypass });
     }} />} />
     {report && ([
       ["maxCards", "자동 실행 카드 수", 1, 6],

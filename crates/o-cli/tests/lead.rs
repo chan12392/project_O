@@ -1,5 +1,8 @@
-//! `o lead` with the real `o` against a throwaway O home. PATH is emptied so no
-//! lead CLI can be found: nothing paid ever runs here.
+//! `o lead` with the real `o` against a throwaway O home. Nothing paid ever runs here: PATH
+//! is emptied, but O also finds CLIs through the registry PATH and the usual install folders, and
+//! since ADR-0052 a lead turn uses the person's own sign-in. So the home is set to 구독만
+//! (`apiBillingMode`) and a dummy API key name is present: every turn is refused before a
+//! CLI starts, ending in `lead.error` (billing::check runs before the spawn).
 
 use std::fs;
 use std::io::Write;
@@ -13,6 +16,7 @@ fn o(base: &Path, args: &[&str], stdin: &[u8]) -> Output {
         .args(args)
         .env("LOCALAPPDATA", base)
         .env("PATH", "")
+        .env("ANTHROPIC_API_KEY", "not-a-key").env("OPENAI_API_KEY", "not-a-key").env("CODEX_API_KEY", "not-a-key")
         .env_remove("O_AGENT_ROLE").env_remove("O_CARD_ID")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -33,6 +37,8 @@ fn setup(name: &str) -> (PathBuf, String) {
     let _ = fs::remove_dir_all(&base);
     let project = base.join("proj");
     fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(base.join("project_O")).unwrap();
+    fs::write(base.join("project_O").join("settings.json"), r#"{"apiBillingMode":"subscription"}"#).unwrap();
     (base, project.to_string_lossy().into_owned())
 }
 
@@ -70,10 +76,12 @@ fn show_attach_send_and_stop_through_the_cli() {
     assert_eq!(models["stale"], true);
     assert_eq!(o(&base, &["lead", "models"], b"").status.code(), Some(1));
 
-    // With no CLI on PATH the turn is still on record, ending in lead.error.
+    // The refused turn is still on record, ending in lead.error before any CLI starts.
     let sent = json_of(&o(&base, &["lead", "send", "--project", &project, "--effort", "low", "--attach", path, "-"], "계획해 줘".as_bytes()));
     let kinds: Vec<&str> = sent["events"].as_array().unwrap().iter().map(|e| e["t"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["lead.user", "lead.error"]);
+    let refused = sent["events"][1]["text"].as_str().unwrap_or_default();
+    assert!(refused.contains("구독만") || refused.contains("찾지"), "{refused}");
     assert_eq!(sent["events"][0]["text"], "계획해 줘");
     assert_eq!(sent["events"][0]["attachments"][0]["path"], path);
 
@@ -86,9 +94,9 @@ fn show_attach_send_and_stop_through_the_cli() {
     assert_ne!(fresh["threadId"], sent["threadId"]);
 
     assert_eq!(o(&base, &["lead", "dispatch", "not-a-plan"], b"").status.code(), Some(1));
-    // The profile flag is checked before anything else; the removed switch is an unknown argument.
-    let bad = o(&base, &["lead", "dispatch", "not-a-plan", "--profile", "clean"], b"");
-    assert!(String::from_utf8_lossy(&bad.stderr).contains("--profile은 project-o 또는 own"));
+    // The removed profile flags are refused before anything else (ADR-0052).
+    let bad = o(&base, &["lead", "dispatch", "not-a-plan", "--profile", "own"], b"");
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("삭제되었습니다(ADR-0052)"));
     let removed = o(&base, &["dispatch", "--efficiency", "on", "-"], b"{}");
     assert_eq!(removed.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&removed.stderr).contains("알 수 없는 인자: --efficiency"));

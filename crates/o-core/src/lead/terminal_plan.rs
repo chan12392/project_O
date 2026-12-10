@@ -71,7 +71,7 @@ pub(crate) fn pickup(home: &Path, project: &str, thread_id: &str, session_dir: &
         let event = match parsed {
             Ok(plan) => {
                 let count = events.iter().filter(|event| matches!(event, LeadEvent::Plan { .. })).count();
-                let (plan, violations, mut notices) = check_lead_plan(home, project, plan, RunMode::default());
+                let (plan, violations, mut notices) = check_lead_plan(home, project, plan);
                 // ADR-0043: any process of this user can leave a file here. The person who presses
                 // "실행" is told where the plan came from and that its author is not known.
                 let name: String = entry.file_name().to_string_lossy().chars().filter(|c| !c.is_control()).take(80).collect();

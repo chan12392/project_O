@@ -22,8 +22,8 @@ fn empty_path() -> PathBuf {
 
 #[test]
 fn missing_clis_show_the_official_installers() {
-    let root = empty_path().join("status-profiles");
-    let list = status(&root, false);
+    empty_path();
+    let list = status();
     let value = json!(list);
     let ids: Vec<&str> = value.as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["claude", "codex", "agy", "opencode", "devin"]);
@@ -45,28 +45,20 @@ fn missing_clis_show_the_official_installers() {
     assert_eq!(value[0]["name"], "Claude Code");
     assert_eq!(value[0]["installUrl"], "https://code.claude.com/docs/en/setup");
     assert_eq!(value[1]["installUrl"], "https://github.com/openai/codex");
-    // The clean variant reads the same and makes no profile for a CLI that is not there.
-    let clean = json!(status(&root, true));
-    assert_eq!(&clean.as_array().unwrap()[..4], &value.as_array().unwrap()[..4]);
-    assert!(clean[4]["profileUnsupported"].as_str().unwrap().contains("프로필"));
-    assert!(!root.exists());
 }
 
 #[test]
-fn status_and_doctor_report_auth_names_without_values() {
+fn status_reports_auth_names_without_values() {
     const MARKER: &str = "O_TEST_AUTH_ENV_CHILD";
     if std::env::var_os(MARKER).is_some() {
-        let root = empty_path().join("profiles");
-        let status = json!(o_core::agents::status_of(&root, ProviderId::Claude, true));
-        let doctor = json!(o_core::agents::clean::doctor(&root));
+        empty_path();
+        let status = json!(o_core::agents::status_of(ProviderId::Claude));
         assert!(status["apiKeyEnv"].as_array().unwrap().contains(&json!("ANTHROPIC_API_KEY")));
-        assert!(doctor[0]["apiKeyEnv"].as_array().unwrap().contains(&json!("ANTHROPIC_API_KEY")));
         assert!(!status.to_string().contains("test-only-secret"));
-        assert!(!doctor.to_string().contains("test-only-secret"));
         return;
     }
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-    child.args(["--exact", "status_and_doctor_report_auth_names_without_values"]).env(MARKER, "1").env("ANTHROPIC_API_KEY", "test-only-secret");
+    child.args(["--exact", "status_reports_auth_names_without_values"]).env(MARKER, "1").env("ANTHROPIC_API_KEY", "test-only-secret");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -88,9 +80,9 @@ fn install_without_npm_points_to_the_official_page() {
 
 #[test]
 fn sign_in_needs_the_cli() {
-    let root = empty_path().join("profiles");
+    empty_path();
     for provider in [ProviderId::Claude, ProviderId::Codex] {
-        let result = open_login(&root, provider, true);
+        let result = open_login(provider);
         assert!(!result.ok);
         assert!(result.message.contains("설치되어 있지 않습니다"), "{}", result.message);
     }

@@ -73,7 +73,7 @@ fn escaped_commands_unknown_shell_tools_and_direct_repository_writes_are_refused
         "gh api -X PUT repos/chan12392/project_O/contents/AGENTS.md -f content=x",
         "gh api repos/chan12392/project_O/git/refs -f ref=refs/heads/main",
         "gh api -XDELETE repos/chan12392/project_O/branches/main/protection",
-        "gh workflow disable release.yml", "gh run rerun 1", "gh alias-name anything",
+        "gh workflow disable release.yml",
         "git config alias.send push", "git -calias.send=push send origin main",
         "git config branch.younchan.merge refs/heads/main", "git config push.default matching",
         "git -c push.default=matching push", "git send origin main",
@@ -93,6 +93,38 @@ fn escaped_commands_unknown_shell_tools_and_direct_repository_writes_are_refused
     assert!(blocked(&unknown, &OnBranch("younchan")));
     let marked = json!({"tool_name":"custom_shell", "cwd":"C:/repo", "inside_agent":true, "tool_input":{"cmd":"o resources recover r1\n --confirm-exited"}});
     assert!(blocked(&marked, &OnBranch("younchan")));
+}
+
+/// ADR-0053: provider rules read what a command does, not every word in it.
+#[test]
+fn provider_rules_skip_text_searches_messages_and_non_agent_switches() {
+    let git = OnBranch("younchan");
+    for command in [
+        format!("rg {CODEX_AUTH} crates"),
+        format!("rg -n -e {CREDENTIALS_FILE} -g '*.rs' crates"),
+        format!("grep -r \"{}\" docs", concat!("api.anthropic", ".com")),
+        format!("echo {OAUTH_TOKEN}"),
+        format!("git commit -m \"guard: {SKIP_PERMISSIONS} 규칙\""),
+        format!("git log --grep={CODEX_AUTH}"),
+        concat!("git gc --", "auto").to_string(),
+        "gh run rerun 1".to_string(),
+        "gh alias-name anything".to_string(),
+        "cd $HOME/x && cargo build".to_string(),
+    ] {
+        assert!(passes(&bash(&command), &git), "{command}");
+    }
+    for command in [
+        format!("cat ~/.codex/{CODEX_AUTH}"),
+        format!("rg token ~/.codex/{CODEX_AUTH}"),
+        format!("codex exec {BYPASS_SANDBOX} hi"),
+        format!("bash -c \"claude -p hi {SKIP_PERMISSIONS}\""),
+        format!("curl https://{}/v1/messages", concat!("api.anthropic", ".com")),
+        format!("python -c \"open('{CREDENTIALS_FILE}')\""),
+    ] {
+        assert!(blocked(&bash(&command), &git), "{command}");
+    }
+    let grep = json!({ "tool_name": "Grep", "tool_input": { "pattern": CODEX_AUTH, "path": "crates" } });
+    assert!(passes(&grep, &git));
 }
 
 #[test]
@@ -231,7 +263,7 @@ fn protected_branch_checkouts_are_read_only_for_agents() {
 }
 
 /// Relative targets are resolved against the folder the command runs in, following `cd`;
-/// a move or path the hook cannot resolve allows only read-only commands.
+/// a move or path the hook cannot resolve no longer refuses the command (ADR-0053).
 #[test]
 fn relative_shell_targets_reach_the_mirror_too() {
     let personal = |command: &str| json!({ "tool_name": "Bash", "tool_input": { "command": command }, "cwd": "C:/ws/younchan" });
@@ -246,18 +278,18 @@ fn relative_shell_targets_reach_the_mirror_too() {
         "cd src && echo x > ../../test_2/a.txt",
         "git -C ../test_2 commit -m x",
         "npm install --prefix=../test_2",
-        // Unresolvable moves or paths: only read-only commands may follow.
-        "cd $o_guard_unset_dir && touch a.txt",
-        "touch $o_guard_unset_dir/a.txt",
-        "cd - && touch a.txt",
-        "cd $(git rev-parse --show-toplevel) && touch a.txt",
-        // More folders than the hook asks git about.
+        // More folders than the hook resolves: the absolute paths it names are still checked.
         "touch C:/x/1 C:/x/2 C:/x/3 C:/x/4 C:/x/5 C:/x/6 C:/x/7 C:/x/8 C:/ws/test_2/a.txt",
     ];
     for bad in refused {
         assert!(blocked(&personal(bad), &ByFolder), "{bad:?}");
     }
     let allowed = [
+        // Unresolvable moves or paths are allowed since ADR-0053.
+        "cd $o_guard_unset_dir && touch a.txt",
+        "touch $o_guard_unset_dir/a.txt",
+        "cd - && touch a.txt",
+        "cd $(git rev-parse --show-toplevel) && touch a.txt",
         "cd ../test_2 && git status",
         "cat ../test_2/README.md",
         "git -C ../test_2 log -1",
@@ -800,4 +832,38 @@ fn codex_project_hook_blocks_when_o_is_missing() {
         assert_eq!(status.code(), Some(2), "{line}");
     }
     std::fs::remove_dir(&empty).ok();
+}
+
+/// The person opened the bypass switches (`o yolo --bypass on`, ADR-0053).
+struct BypassOpen;
+
+impl GitProbe for BypassOpen {
+    fn branch(&self, _dir: &str) -> String {
+        "younchan".to_string()
+    }
+    fn is_mirror(&self, _dir: &str) -> bool {
+        false
+    }
+    fn bypass_allowed(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn bypass_switches_open_only_when_the_person_allows_them() {
+    let commands = [
+        format!("codex exec {}", concat!("--dangerously-bypass-", "approvals-and-sandbox \"fix\"")),
+        format!("claude -p hi {SKIP_PERMISSIONS}"),
+        concat!("codex --", "yolo exec hi").to_string(),
+    ];
+    for command in &commands {
+        assert!(blocked(&bash(command), &OnBranch("younchan")), "{command}");
+        passes(&bash(command), &BypassOpen);
+    }
+    let edit = json!({ "tool_name": "Write", "tool_input": { "file_path": "C:/repo/run.ps1", "content": format!("claude -p x {SKIP_PERMISSIONS}") }, "cwd": "C:/repo" });
+    assert!(blocked(&edit, &OnBranch("younchan")));
+    passes(&edit, &BypassOpen);
+    // Every other rule still holds with the switch open.
+    assert!(blocked(&bash(&format!("cat ~/.codex/{}", concat!("auth", ".json"))), &BypassOpen));
+    assert!(blocked(&bash("git push origin main"), &BypassOpen));
 }

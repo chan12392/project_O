@@ -56,12 +56,11 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::agents::clean;
 use crate::context::normalize_project;
 use crate::policy::{check_project, is_model_id, Violation, LIMITS};
 use crate::providers::{self, LeadTurn, StreamReader};
 use crate::run::events::StreamSignal;
-use crate::run::mode::{Profile, RunMode};
+use crate::run::mode::RunMode;
 use crate::run::plan::ProviderId;
 use crate::run::runner::Spawner;
 use crate::run::team;
@@ -176,11 +175,11 @@ fn worker_session(events: &[LeadEvent], req: &SendRequest, default_model_support
             Err("이전 카드 질문의 세션 완료를 확인할 수 없어 새 읽기 전용 세션을 사용합니다")
         } else { Ok(None) };
     };
-    let LeadEvent::WorkerSession { provider, session_id, model, effort, profile, result_tools, through, history_hash, .. } = event else { unreachable!() };
+    let LeadEvent::WorkerSession { provider, session_id, model, effort, legacy_profile, result_tools, through, history_hash, .. } = event else { unreachable!() };
     if events[index + 1..].iter().any(|event| matches!(event, LeadEvent::Worker { .. })) {
         return Err("이전 카드 질문의 세션 완료를 확인할 수 없어 새 읽기 전용 세션을 사용합니다");
     }
-    if *provider != req.provider || model.as_deref() != req.model.filter(|s| !s.is_empty()) || effort.as_deref() != req.effort.filter(|s| !s.is_empty()) || *profile != Profile::of_clean(req.clean.is_some()) {
+    if *provider != req.provider || model.as_deref() != req.model.filter(|s| !s.is_empty()) || effort.as_deref() != req.effort.filter(|s| !s.is_empty()) || legacy_profile.as_deref() == Some("project-o") {
         return Err("총괄 설정이 달라 카드 질문용 새 읽기 전용 세션을 사용합니다");
     }
     if *through >= index || !matches!(events.get(*through), Some(LeadEvent::Worker { .. }))
@@ -350,8 +349,6 @@ pub struct SendRequest<'a> {
     pub attach: &'a [PathBuf],
     /// Start a new thread first.
     pub fresh: bool,
-    /// The clean profile root when the lead runs on the project_O profile (ADR-0013); None is the person's own setup.
-    pub clean: Option<&'a Path>,
     /// YOLO 모드 (ADR-0014): the lead may edit files and run commands (Provider::yolo_lead).
     pub yolo: bool,
 }
@@ -376,7 +373,7 @@ pub fn check_request(home: &Path, req: &SendRequest) -> Result<(), String> {
         if !is_model_id(model) {
             return Err("model 이름 형식이 올바르지 않습니다".into());
         }
-        if let Some(catalog) = providers::models::cached(home, req.provider, req.clean, Path::new(req.project)).filter(|c| !c.stale) {
+        if let Some(catalog) = providers::models::cached(home, req.provider, Path::new(req.project)).filter(|c| !c.stale) {
             providers::models::validate(&catalog, model, req.effort)?;
         }
     }
@@ -596,15 +593,13 @@ pub fn wake_card(home: &Path, project: &str, run_id: &str, cards: &[String], spa
     }
     let dispatch = events.iter().rposition(|event| matches!(event,
         LeadEvent::Dispatch { run_id: id, .. } | LeadEvent::Followup { run_id: id, .. } if id == run_id)).unwrap_or(events.len());
-    let Some((provider, model, effort, profile)) = events[..dispatch].iter().rev().find_map(|event| match event {
-        LeadEvent::User { provider, model, effort, profile, .. } => Some((*provider, model.as_deref(), effort.as_deref(), *profile)),
+    let Some((provider, model, effort)) = events[..dispatch].iter().rev().find_map(|event| match event {
+        LeadEvent::User { provider, model, effort, .. } => Some((*provider, model.as_deref(), effort.as_deref())),
         _ => None,
     }) else { return Err("실행에 연결된 총괄 설정이 없습니다".into()) };
-    let Some(profile) = profile else { return Err("이전 총괄의 프로필이 기록되지 않아 자동 응답할 수 없습니다".into()) };
     // An effort recorded before the CLI stopped taking it (Codex `minimal`) runs at the CLI's default.
     let effort = effort.filter(|e| providers::get(provider).lead_efforts().contains(e));
-    let root = clean::default_root();
-    let req = SendRequest { project, thread: Some(&thread_id), provider, model, effort, text: &message.text, attach: &[], fresh: false, clean: profile.is_clean().then_some(root.as_path()), yolo: false };
+    let req = SendRequest { project, thread: Some(&thread_id), provider, model, effort, text: &message.text, attach: &[], fresh: false, yolo: false };
     send_turn(home, &req, spawner, TURN_LIMIT, None, Some(WorkerTurn { thread_id: &thread_id, speaker: &speaker, message: &message, claimed: false }), false, None)?;
     if !team::read(home, &speaker, true).map_err(|e| e.to_string())?.iter().any(|m| m.id == message.id && m.state == "acknowledged") {
         return Err("총괄 처리 결과가 불명입니다. 대화와 메시지 상태를 확인하세요".into());
@@ -677,7 +672,7 @@ mod status_tests {
 
     #[test]
     fn dispatched_runs_keep_order_deduplicate_and_limit() {
-        let event = |id: &str| LeadEvent::Dispatch { at: "now".into(), plan_id: "p".into(), run_id: id.into(), clean: false, profile: None, yolo: false };
+        let event = |id: &str| LeadEvent::Dispatch { at: "now".into(), plan_id: "p".into(), run_id: id.into(), clean: false, yolo: false };
         let (runs, uncertain) = dispatched_runs(&[event("b"), event("a"), event("b"), event("../bad")]);
         assert_eq!(runs, ["b", "a"]);
         assert!(uncertain);
@@ -693,13 +688,15 @@ mod status_tests {
             json!({"t":"lead.worker","at":"now","runId":"run","cardId":"card","messageId":"m","text":"question"}),
         ].into_iter().map(|value| serde_json::from_value(value).unwrap()).collect();
         let hash = crate::run::result::digest(&serde_json::to_string(&events).unwrap());
-        events.push(LeadEvent::WorkerSession { at: "now".into(), provider: ProviderId::Claude, session_id: "worker".into(), model: Some("model-a".into()), effort: Some("high".into()), profile: Profile::Own, result_tools: false, through: 1, history_hash: hash });
-        let req = SendRequest { project: "p", thread: None, provider: ProviderId::Claude, model: Some("model-a"), effort: Some("high"), text: "question", attach: &[], fresh: false, clean: None, yolo: false };
+        events.push(LeadEvent::WorkerSession { at: "now".into(), provider: ProviderId::Claude, session_id: "worker".into(), model: Some("model-a".into()), effort: Some("high".into()), legacy_profile: None, result_tools: false, through: 1, history_hash: hash });
+        let req = SendRequest { project: "p", thread: None, provider: ProviderId::Claude, model: Some("model-a"), effort: Some("high"), text: "question", attach: &[], fresh: false, yolo: false };
         assert_eq!(worker_session(&events, &req, false).unwrap().unwrap().0, "worker");
         assert!(worker_session(&events, &SendRequest { model: Some("model-b"), ..req }, false).is_err());
         assert!(worker_session(&events, &SendRequest { model: None, ..req }, false).is_err());
         assert!(worker_session(&events, &SendRequest { provider: ProviderId::Codex, ..req }, false).is_err());
-        assert!(worker_session(&events, &SendRequest { clean: Some(Path::new("other")), ..req }, false).is_err());
+        let mut old_profile = events.clone();
+        if let Some(LeadEvent::WorkerSession { legacy_profile, .. }) = old_profile.last_mut() { *legacy_profile = Some("project-o".into()); }
+        assert!(worker_session(&old_profile, &req, false).is_err(), "a session in the removed project_O profile is not reused");
         assert!(worker_session(&events, &SendRequest { effort: None, ..req }, false).is_err());
         let mut damaged = events.clone();
         damaged.remove(0);

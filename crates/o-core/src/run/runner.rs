@@ -24,13 +24,12 @@ use serde_json::Value;
 
 use crate::usage::budget::{self, Pace};
 use crate::run::events::{CardInfo, CardStatus, OEvent, StreamSignal};
-use crate::run::mode::{Profile, RunMode};
+use crate::run::mode::RunMode;
 use super::input::RunInput;
 use crate::usage::UsageWindow;
 use crate::sys::js::{js_string, js_tail, now_iso, parse_time};
 use crate::run::plan::{Card, Plan, ProviderId};
 use crate::policy::{check_plan_in, Violation, LIMITS};
-use crate::agents::clean;
 use crate::sys::proc;
 use crate::providers::{launch_spec_for, LaunchSpec, StreamReader, TeamChannel};
 use crate::sys::launch::Launch;
@@ -133,42 +132,40 @@ impl Workdir {
 use crate::projects::same as same_folder;
 
 /// In-process normal mode, context enabled, no workspace isolation. Use `run_input` for captured execution modes.
-/// `clean` is the profile root when the run uses clean agent profiles (`o dispatch --clean`).
-pub fn run_plan(home: &Path, run_id: &str, plan: &Plan, clean: Option<&Path>, spawner: Arc<Spawner>) -> io::Result<CardStatus> {
-    run_plan_in(home, run_id, plan, clean, spawner, Workdir::of(&plan.project))
+pub fn run_plan(home: &Path, run_id: &str, plan: &Plan, spawner: Arc<Spawner>) -> io::Result<CardStatus> {
+    run_plan_in(home, run_id, plan, spawner, Workdir::of(&plan.project))
 }
 
 /// `run_plan` with the folder the policy check passed (see `Workdir`).
-pub fn run_plan_in(home: &Path, run_id: &str, plan: &Plan, clean: Option<&Path>, spawner: Arc<Spawner>, workdir: Workdir) -> io::Result<CardStatus> {
-    run_plan_with(home, run_id, plan, clean, spawner, workdir, &HashMap::new())
+pub fn run_plan_in(home: &Path, run_id: &str, plan: &Plan, spawner: Arc<Spawner>, workdir: Workdir) -> io::Result<CardStatus> {
+    run_plan_with(home, run_id, plan, spawner, workdir, &HashMap::new())
 }
 
-/// `run_plan_in` with the providers that must not start (`clean::not_ready`: no project_O
-/// profile possible, or signed out there): their cards end failed with the reason, unstarted.
+/// `run_plan_in` with the providers that must not start (OpenCode signed out, see
+/// `opencode::check_auth`): their cards end failed with the reason, unstarted.
 pub fn run_plan_with(
     home: &Path,
     run_id: &str,
     plan: &Plan,
-    clean: Option<&Path>,
     spawner: Arc<Spawner>,
     workdir: Workdir,
     not_ready: &HashMap<ProviderId, String>,
 ) -> io::Result<CardStatus> {
-    let input = RunInput::new(home, run_id, plan, RunMode::of(Profile::of_clean(clean.is_some())), false, false);
-    run_plan_with_input(&input, clean, spawner, workdir, not_ready, None)
+    let input = RunInput::new(home, run_id, plan, RunMode::default(), false, false);
+    run_plan_with_input(&input, spawner, workdir, not_ready, None)
 }
 
 /// In-process callers supply the same captured input as a detached runner.
-pub fn run_input(input: &RunInput, clean: Option<&Path>, spawner: Arc<Spawner>) -> io::Result<CardStatus> {
+pub fn run_input(input: &RunInput, spawner: Arc<Spawner>) -> io::Result<CardStatus> {
     let followup = input.followup.as_ref().map(|source| source.target(&input.home)).transpose().map_err(io::Error::other)?;
     let mut execution = input.clone();
     if let Some((source, target)) = input.followup.as_ref().zip(followup.as_ref()) {
         source.bind(&mut execution, target)?;
     }
-    run_plan_with_input(&execution, clean, spawner, Workdir::of(&input.plan.project), &HashMap::new(), followup)
+    run_plan_with_input(&execution, spawner, Workdir::of(&input.plan.project), &HashMap::new(), followup)
 }
 
-fn run_plan_with_input(input: &RunInput, clean: Option<&Path>, spawner: Arc<Spawner>, workdir: Workdir, not_ready: &HashMap<ProviderId, String>, followup: Option<super::followup::Target>) -> io::Result<CardStatus> {
+fn run_plan_with_input(input: &RunInput, spawner: Arc<Spawner>, workdir: Workdir, not_ready: &HashMap<ProviderId, String>, followup: Option<super::followup::Target>) -> io::Result<CardStatus> {
     let (home, run_id, plan) = (input.home.as_path(), input.id.as_str(), &input.plan);
     let followup = followup.map(Arc::new);
     let workdir = Arc::new(workdir);
@@ -193,11 +190,11 @@ fn run_plan_with_input(input: &RunInput, clean: Option<&Path>, spawner: Arc<Spaw
                 })
                 .collect(),
         })?;
-        // project_O 프로필 사용 (ADR-0013): what the dispatch chose, for the record and for `o tokens`.
+        // What the dispatch chose (ADR-0013), for the record and for `o tokens`.
         emit(OEvent::RunMode {
             at: now_iso(),
             run_id: run_id.to_string(),
-            profile: input.mode.profile,
+            profile: None,
             context: input.mode.context,
             yolo,
             scheduled: input.scheduled.then_some(true),
@@ -273,7 +270,7 @@ fn run_plan_with_input(input: &RunInput, clean: Option<&Path>, spawner: Arc<Spaw
             let mut fallback_target = None;
             if cooldown_times(home)?.get(&card.provider).and_then(|t| parse_time(t)).is_some_and(|t| t > Utc::now())
                 && crate::usage::fallback::confirmed(home, card.provider)? && crate::usage::fallback::read(home).enabled {
-                match crate::usage::fallback::prepare(home, card.provider, card.effort.as_deref(), false, clean, Path::new(&workdir.checked)) {
+                match crate::usage::fallback::prepare(home, card.provider, card.effort.as_deref(), false, Path::new(&workdir.checked)) {
                     Ok(Some(target)) => { card = crate::usage::fallback::card(&card, &target, "원래 에이전트는 실행 전 구독 한도로 차단되었습니다"); fallback_target = Some(target); }
                     Ok(None) => {}
                     Err(why) => {
@@ -357,7 +354,7 @@ fn run_plan_with_input(input: &RunInput, clean: Option<&Path>, spawner: Arc<Spaw
                 let mut check_card = card.clone();
                 check_card.depends_on.clear();
                 let next = Plan { cards: vec![check_card], ..plan.clone() };
-                let validation = check_plan_in(&serde_json::to_value(next).map_err(io::Error::other)?, &policy_context(home, Utc::now())?, RunMode { profile: Profile::of_clean(clean.is_some()), context: true, yolo });
+                let validation = check_plan_in(&serde_json::to_value(next).map_err(io::Error::other)?, &policy_context(home, Utc::now())?);
                 if !validation.violations.is_empty() {
                     take(&mut pending);
                     emit(ended(&card, CardStatus::Failed, Some(format!("자동 전환 중단: {}", validation.violations.iter().map(|v| v.message.as_str()).collect::<Vec<_>>().join(" / ")))))?;
@@ -447,8 +444,8 @@ fn run_plan_with_input(input: &RunInput, clean: Option<&Path>, spawner: Arc<Spaw
                 })?;
                 card.effort = Some(to);
             }
-            let (home, run_id, plan, clean, spawner, done) =
-                (home.to_path_buf(), run_id.to_string(), Arc::clone(&shared_plan), clean.map(Path::to_path_buf), Arc::clone(&spawner), done_tx.clone());
+            let (home, run_id, plan, spawner, done) =
+                (home.to_path_buf(), run_id.to_string(), Arc::clone(&shared_plan), Arc::clone(&spawner), done_tx.clone());
             let (contexts, workdir) = (Arc::clone(&contexts), Arc::clone(&workdir));
             let workspaces = workspaces.clone();
             let lessons = Arc::clone(&lessons);
@@ -492,7 +489,7 @@ fn run_plan_with_input(input: &RunInput, clean: Option<&Path>, spawner: Arc<Spaw
                 }
                 let slot = Slot { home: &home, reservation, started: false, marked: false, exited: Arc::new(AtomicBool::new(false)), best_effort: BEST_EFFORT_EXIT };
                 let resumed_workspace = resumed.as_ref().filter(|_| switched).map(|target| target.workspace.to_string_lossy().into_owned());
-                let start = Start { slot, workdir: &workdir, workspace: resumed_workspace.as_deref().or_else(|| workspace.map(String::as_str)), context: (!context.is_empty()).then_some(context.as_str()), clean: clean.as_deref(), spawner: spawner.as_ref(), yolo, dependencies: &dependencies, followup: followup_source.as_deref().zip(resumed.as_deref()) };
+                let start = Start { slot, workdir: &workdir, workspace: resumed_workspace.as_deref().or_else(|| workspace.map(String::as_str)), context: (!context.is_empty()).then_some(context.as_str()), spawner: spawner.as_ref(), yolo, dependencies: &dependencies, followup: followup_source.as_deref().zip(resumed.as_deref()) };
                 let outcome = panic::catch_unwind(AssertUnwindSafe(|| run_card(&home, &run_id, &plan, &card, start)))
                     .unwrap_or_else(|_| Err(io::Error::other(format!("카드 {} 실행 중 내부 오류", card.id))))
                     .or_else(|error| {
@@ -582,31 +579,26 @@ pub fn run_detached(input: &RunInput) -> Result<(), String> {
         // Codex reports usage only when asked: refresh a stale reading before the budget check.
         let probed = |c: &Value| c.get("provider").and_then(Value::as_str) == Some("codex");
         if plan.get("cards").and_then(Value::as_array).is_some_and(|cards| cards.iter().any(probed)) {
-            budget::refresh_if_stale(home, Utc::now(), Some(input.mode.profile));
+            budget::refresh_if_stale(home, Utc::now());
         }
         let ctx = policy_context(home, Utc::now()).map_err(|e| e.to_string())?;
-        let mode = input.mode;
-        let checked = crate::usage::fallback::check_plan(home, &plan, &ctx, mode);
+        let checked = crate::usage::fallback::check_plan(home, &plan, &ctx);
         let Some(plan) = checked.plan else {
             let reasons: Vec<&str> = checked.violations.iter().map(|v| v.message.as_str()).collect();
             let message = format!("정책 위반: {}", reasons.join(" / "));
             blocked = checked.violations;
             return Err(message);
         };
-        let clean = mode.clean().then(clean::default_root);
         // The folder the check above passed, links resolved: the cards run there (see `Workdir`).
         let workdir = Workdir { checked: (ctx.resolve)(&plan.project), resolve: Arc::new(resolved_path) };
-        // project_O 프로필 사용 (ADR-0015): each CLI's profile is made if missing, and one that cannot
-        // have a profile or is signed out there starts no card.
-        let providers: Vec<ProviderId> = plan.cards.iter().map(|c| c.provider).collect();
-        let clean_providers: Vec<_> = providers.iter().copied().filter(|p| *p != ProviderId::Devin && *p != ProviderId::Agy).collect();
-        let mut not_ready = clean.as_deref().map(|root| clean::not_ready(root, &clean_providers)).unwrap_or_default();
-        if providers.contains(&ProviderId::OpenCode) && !not_ready.contains_key(&ProviderId::OpenCode) {
-            if let Err(reason) = crate::providers::opencode::check_auth(clean.as_deref()) {
+        // An OpenCode card signed out on this PC starts no card (each CLI runs with the person's own setup, ADR-0052).
+        let mut not_ready = HashMap::new();
+        if plan.cards.iter().any(|c| c.provider == ProviderId::OpenCode) {
+            if let Err(reason) = crate::providers::opencode::check_auth() {
                 not_ready.insert(ProviderId::OpenCode, reason);
             }
         }
-        run_plan_with_input(&execution, clean.as_deref(), Arc::new(official_command), workdir, &not_ready, queued.as_ref().map(|(_, target)| target.clone())).map_err(|e| e.to_string())?;
+        run_plan_with_input(&execution, Arc::new(official_command), workdir, &not_ready, queued.as_ref().map(|(_, target)| target.clone())).map_err(|e| e.to_string())?;
         Ok(())
     }))
     .unwrap_or_else(|panic| {
@@ -660,7 +652,7 @@ fn wait_for_followup(input: &RunInput) -> Result<Option<(fs::File, super::follow
     if !read_events(home, run_id).iter().any(|e| matches!(e, OEvent::RunStart { .. })) {
         emit(OEvent::RunStart { at: now_iso(), run_id: run_id.into(), title: plan.title.clone(), project: plan.project.clone(), cards: vec![CardInfo { id: c.id.clone(), provider: c.provider, label: Some(c.label()), role: c.role.clone(), model: c.model.clone(), effort: c.effort.clone() }] })?;
         emit(OEvent::RunFollowup { at: now_iso(), source_run_id: source.clone(), card_id: card.clone() })?;
-        emit(OEvent::RunMode { at: now_iso(), run_id: run_id.into(), profile: input.mode.profile, context: input.mode.context, yolo: input.mode.yolo, scheduled: input.scheduled.then_some(true) })?;
+        emit(OEvent::RunMode { at: now_iso(), run_id: run_id.into(), profile: None, context: input.mode.context, yolo: input.mode.yolo, scheduled: input.scheduled.then_some(true) })?;
         emit(OEvent::CardInput { at: now_iso(), card_id: card.clone(), text: c.task.clone() })?;
     }
     emit(OEvent::CardQueued { at: now_iso(), card_id: card.clone(), reason: "이전 작업이 끝나기를 기다립니다".into() })?;

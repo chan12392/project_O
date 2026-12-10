@@ -1,7 +1,7 @@
 use std::{fs, io::Write, path::Path, process::Command, sync::Mutex};
 
 use chrono::Utc;
-use o_core::{lead::{self, LeadEvent}, run::{events::{CardStatus, OEvent}, mode::{Profile, RunMode}, plan::ProviderId, runner, store}, sys::proc, usage::fallback};
+use o_core::{lead::{self, LeadEvent}, run::{events::{CardStatus, OEvent}, mode::RunMode, plan::ProviderId, runner, store}, sys::proc, usage::fallback};
 use serde_json::{json, Value};
 
 fn main() {
@@ -84,21 +84,21 @@ fn exercise(base: &Path, scenario: &str) {
     fs::write(&input_path, input.to_string()).unwrap();
     let accepted = matches!(scenario, "success" | "late-off");
     // o check and o dispatch execute this same admission function, before creating any run.
-    let output = proc::hide_window(Command::new(env!("CARGO_BIN_EXE_o")).args(["check", "--profile", "own", "--json"]).arg(&input_path).env("LOCALAPPDATA", &dir)).output().unwrap();
+    let output = proc::hide_window(Command::new(env!("CARGO_BIN_EXE_o")).args(["check", "--json"]).arg(&input_path).env("LOCALAPPDATA", &dir)).output().unwrap();
     let result: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("CLI output: {} / {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
     assert_eq!(output.status.success(), accepted, "{scenario}: {result}");
-    let mode = RunMode { profile: Profile::Own, context: false, yolo: false };
+    let mode = RunMode { context: false, yolo: false };
     let checked_project = input["project"].as_str().unwrap();
-    let (approved, violations, _) = lead::check_lead_plan(&home, checked_project, input.clone(), mode);
+    let (approved, violations, _) = lead::check_lead_plan(&home, checked_project, input.clone());
     assert_eq!(violations.is_empty(), accepted, "{scenario}: {violations:?}");
     assert_eq!(approved, input);
     if !accepted { return; }
     assert_eq!(result["plan"]["cards"][0]["provider"], "claude");
     let ctx = store::policy_context(&home, Utc::now()).unwrap();
     assert!(ctx.cooldowns.contains_key(&ProviderId::Claude));
-    assert!(o_core::policy::check_plan_in(&input, &ctx, mode).plan.is_none());
+    assert!(o_core::policy::check_plan_in(&input, &ctx).plan.is_none());
     assert!(!home.join("fallback-attempts").exists());
-    if scenario == "success" { check_policy_blockers(&home, &input, mode); }
+    if scenario == "success" { check_policy_blockers(&home, &input); }
 
     git(&project, &["init", "-b", "younchan"]);
     git(&project, &["config", "user.name", "Fixture"]);
@@ -137,27 +137,22 @@ fn exercise(base: &Path, scenario: &str) {
     assert!(!store::resource_held(&home, &run_id, "a").unwrap());
 }
 
-fn check_policy_blockers(home: &Path, input: &Value, mode: RunMode) {
+fn check_policy_blockers(home: &Path, input: &Value) {
     for provider in [ProviderId::Claude, ProviderId::Codex] {
         let mut ctx = store::policy_context(home, Utc::now()).unwrap();
         ctx.over_budget.insert(provider, "fixture daily budget".into());
-        let checked = fallback::check_plan(home, input, &ctx, mode);
+        let checked = fallback::check_plan(home, input, &ctx);
         assert!(checked.plan.is_none());
         assert!(checked.violations.iter().any(|v| v.rule == "daily-budget"));
         let mut ctx = store::policy_context(home, Utc::now()).unwrap();
         ctx.active_by_provider.insert(provider, o_core::policy::LIMITS.max_active_per_provider(provider));
-        let checked = fallback::check_plan(home, input, &ctx, mode);
+        let checked = fallback::check_plan(home, input, &ctx);
         assert!(checked.plan.is_none());
         assert!(checked.violations.iter().any(|v| v.rule == "active-cap"));
     }
     let mut ctx = store::policy_context(home, Utc::now()).unwrap();
     ctx.is_mirror = Box::new(|_| true);
-    let checked = fallback::check_plan(home, input, &ctx, mode);
+    let checked = fallback::check_plan(home, input, &ctx);
     assert!(checked.plan.is_none());
     assert!(checked.violations.iter().any(|v| v.rule != "provider-cooldown"));
-    let mut ctx = store::policy_context(home, Utc::now()).unwrap();
-    ctx.profile_not_ready = Box::new(|_| Some("fixture unready profile".into()));
-    let checked = fallback::check_plan(home, input, &ctx, RunMode::of(Profile::ProjectO));
-    assert!(checked.plan.is_none());
-    assert!(checked.violations.iter().any(|v| v.rule == "profile-not-ready"));
 }

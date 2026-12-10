@@ -2,8 +2,7 @@
 //! sees its main thread and subagents in the office and on the boards.
 //!
 //! Read-only. Only transcript files are opened, and only these, under each
-//! Claude config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`, plus the clean
-//! profile O keeps):
+//! Claude config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`):
 //!
 //! ```text
 //! <config>/projects/<folder>/<session>.jsonl                          the main thread
@@ -33,7 +32,6 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::agents::clean;
 use crate::run::events::{CardInfo, CardStatus, OEvent};
 use crate::run::index::RunQuery;
 use crate::sys::js::parse_time;
@@ -62,13 +60,13 @@ const META_MAX_BYTES: u64 = 64 * 1024;
 const CACHE_VERSION: u32 = 1;
 
 /// The Claude config folders whose transcripts are read: `CLAUDE_CONFIG_DIR`
-/// (else `~/.claude`), and the clean profile `o agents` keeps.
+/// (else `~/.claude`). The project_O profile was removed (ADR-0052).
 pub fn default_roots() -> Vec<PathBuf> {
     let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => user_home().join(".claude"),
     };
-    vec![config, clean::profile_home(&clean::default_root(), ProviderId::Claude).join(".claude")]
+    vec![config]
 }
 
 /// Where the read offsets and folds are kept between polls.

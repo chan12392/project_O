@@ -89,7 +89,7 @@ fn short_predecessors_are_verified_before_starting_the_dependent() {
             if scenario == "large" { command.env("O_DEPENDENCY_LARGE", "1"); }
             Ok(command)
         });
-        let status = run_plan(&home, scenario, &plan, None, spawner).unwrap();
+        let status = run_plan(&home, scenario, &plan, spawner).unwrap();
         let allowed = matches!(scenario, "valid" | "large");
         assert_eq!(marker.exists(), allowed, "{scenario}");
         assert_eq!(launched.load(Ordering::SeqCst), allowed || scenario.starts_with("late-"), "{scenario}");

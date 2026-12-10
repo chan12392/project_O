@@ -62,7 +62,7 @@ pub(super) fn reply(home: &Path, req: &SendRequest, thread_id: &str, worker: &Op
             let history = serde_json::to_string(&events).map_err(|e| e.to_string())?;
             emit(LeadEvent::WorkerSession { at: now_iso(), provider: req.provider, session_id: session_id.clone(),
                 model: req.model.filter(|s| !s.is_empty()).map(str::to_string), effort: req.effort.filter(|s| !s.is_empty()).map(str::to_string),
-                profile: Profile::of_clean(req.clean.is_some()), result_tools, through: before.len(), history_hash: crate::run::result::digest(&history) })?;
+                legacy_profile: None, result_tools, through: before.len(), history_hash: crate::run::result::digest(&history) })?;
         }
         return Ok(());
     }

@@ -33,7 +33,7 @@ fn older_unresolved_thread_allows_start_in_another_open_tab() {
     let current = lead::thread_for(&home, &project, true).unwrap();
     std::fs::write(lead::thread_dir(&home, &old).join("running.json"),
         r#"{"provider":"claude","owner":1,"token":"test","unresolved":true}"#).unwrap();
-    let request = SendRequest { project: &project, thread: Some(&old), provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], clean: None, fresh: false, yolo: false };
+    let request = SendRequest { project: &project, thread: Some(&old), provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, yolo: false };
     let forbidden = |_: &o_core::providers::LaunchSpec, _: &str| -> std::io::Result<o_core::sys::launch::Launch> { panic!("unresolved tab must not launch") };
     assert!(lead::send_within(&home, &request, &forbidden, Duration::from_secs(5)).unwrap_err().contains("확인할 수 없어"));
     let spawn = |_: &o_core::providers::LaunchSpec, _: &str| {
@@ -58,7 +58,7 @@ fn live_turn_blocks_its_tab_but_allows_a_new_tab() {
         .open(lead::thread_dir(&home, &thread).join("turn.lock")).unwrap();
     lock.lock().unwrap();
     let next = lead::thread_for(&home, &project, true).unwrap();
-    let request = SendRequest { project: &project, thread: Some(&thread), provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], clean: None, fresh: false, yolo: false };
+    let request = SendRequest { project: &project, thread: Some(&thread), provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, yolo: false };
     let spawn = |_: &o_core::providers::LaunchSpec, _: &str| -> std::io::Result<o_core::sys::launch::Launch> { panic!("live turn must block the provider") };
     assert!(lead::send_within(&home, &request, &spawn, Duration::from_secs(1)).unwrap_err().contains("답하는 중"));
     drop(lock);
@@ -118,7 +118,7 @@ fn closed_stdout_turn() {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&project).unwrap();
     let project = project.to_string_lossy();
-    let request = SendRequest { project: &project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], clean: None, fresh: false, yolo: false };
+    let request = SendRequest { project: &project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, yolo: false };
     let ready = root.join("ready");
     let descendant_pid = root.join("descendant.pid");
     let mode = std::env::var("O_TEST_MODE").unwrap_or_default();
