@@ -36,3 +36,7 @@ pub mod term;
 pub mod usage;
 pub mod dream;
 pub mod tuning;
+
+#[cfg(test)]
+#[path = "../tests/support/scratch.rs"]
+mod scratch;

@@ -30,6 +30,7 @@ import { useSettings } from "../../data/settings.ts";
 import { useLeadModels, type LeadState } from "../../data/useLead.ts";
 import { useAgentCheck } from "../../data/agents.ts";
 import type { Backend } from "../../platform/backend/index.ts";
+import { composerKey } from "../../lib/dismiss.ts";
 import { useAutoGrow } from "../../lib/autoGrow.ts";
 import { errorText } from "../../lib/format.ts";
 import { ChoiceMenu, type MenuChoice } from "../../ui/Menu.tsx";
@@ -218,18 +219,7 @@ export function Composer({
     }
   };
 
-  const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-    if (event.ctrlKey && !event.altKey && !event.metaKey) {
-      event.preventDefault();
-      const input = event.currentTarget;
-      input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
-      setText(input.value);
-    } else if (!event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      event.preventDefault();
-      if (!event.repeat) void submit();
-    }
-  };
+  const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => composerKey(event, setText, () => void submit());
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (event.clipboardData.files.length > 0) {
       event.preventDefault();

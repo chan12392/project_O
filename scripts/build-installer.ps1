@@ -144,7 +144,9 @@ function Assert-Signed {
 
 $started = Get-Date
 $signing = $null
-$graflyStage = Join-Path ([IO.Path]::GetTempPath()) ('project-o-grafly-' + [Guid]::NewGuid().ToString('N'))
+# In the gitignored target folder, on the repository's drive: Tauri needs the bundled Grafly as a
+# path relative to app/src-tauri (see prepare-grafly.ps1).
+$graflyStage = Join-Path $root ('target/grafly-stage-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 try {
     $signing = Enable-Signing
     $signTool = if ($signing) { Find-SignTool } else { $null }
@@ -152,9 +154,15 @@ try {
     # Like the CI checks: no package install scripts, and cargo takes only what Cargo.lock names.
     Invoke-Step 'npm ci (app)' 'npm' @('ci', '--ignore-scripts') $app
     $env:PROJECT_O_LOCKED = '1'
-    Invoke-Step 'release o.exe -> sidecar' 'npm' @('run', 'sidecar') $app
+    # Tauri's beforeBuildCommand builds the sidecar again with TAURI_ENV_TARGET_TRIPLE set, into
+    # target/<triple>/release. Building into the same folder here makes that second build a no-op.
+    $env:TAURI_ENV_TARGET_TRIPLE = 'x86_64-pc-windows-msvc'
+    try {
+        Invoke-Step 'release o.exe -> sidecar' 'npm' @('run', 'sidecar') $app
+    } finally {
+        [Environment]::SetEnvironmentVariable('TAURI_ENV_TARGET_TRIPLE', $null)
+    }
     $graflyConfig = & (Join-Path $PSScriptRoot 'prepare-grafly.ps1') -StageDir $graflyStage
-    # beforeBuildCommand in the installer config prepares the sidecar again; cargo makes that a no-op.
     $tauriArgs = @('run', 'tauri', '--', 'build', '--config', '../scripts/installer/tauri.installer.json')
     $tauriArgs += @('--config', $graflyConfig)
     if ($signing) { $tauriArgs += @('--config', $signing.Config) }

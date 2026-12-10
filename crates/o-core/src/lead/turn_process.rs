@@ -199,6 +199,7 @@ impl Read for PipeReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::Scratch;
     use std::process::{Child, Command, Stdio};
 
     #[test]
@@ -297,7 +298,8 @@ mod tests {
     fn no_job_unknown_survives_inherited_pipes_closing() {
         use crate::lead::{self, LeadEvent, SendRequest};
         use crate::run::plan::ProviderId;
-        let root = std::env::temp_dir().join(format!("o-lead-no-job-{}", std::process::id()));
+        let scratch = Scratch::new("o-lead-no-job");
+        let root = scratch.path();
         let home = root.join("home");
         let project = root.join("project");
         fs::create_dir_all(&home).unwrap();
@@ -335,7 +337,8 @@ mod tests {
     fn child_marker_failure_keeps_unknown_and_never_resumes() {
         use crate::lead::{self, SendRequest};
         use crate::run::plan::ProviderId;
-        let root = std::env::temp_dir().join(format!("o-lead-marker-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap()));
+        let scratch = Scratch::new("o-lead-marker");
+        let root = scratch.path();
         let home = root.join("home");
         let project = root.join("project");
         fs::create_dir_all(&project).unwrap();

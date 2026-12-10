@@ -51,7 +51,7 @@
 
 - 대표의 에이전트는 대표의 `gh` 로그인(`chan12392`)으로 돌기 때문에 대표와 같이 취급한다.
 - PR 교차 검토(ADR-0006, ADR-0012): 필요할 때 사람이나 `o review <PR> --post`로 검토한다. 검토 자체는 병합의 필수 조건이 아니다. `o review`는 검토 댓글만 남기고 승인이나 병합은 하지 않는다. 병합은 위 표의 규칙을 따른다.
-- `.github/` 아래(워크플로·검사 설정)를 바꾸는 개인·작업 브랜치의 PR은 대표가 열어야 `check`를 통과한다. `branch-flow.yml`은 `pull_request_target`으로 base 브랜치의 파일이 돌아 PR이 자기 검사를 고칠 수 없다(ADR-0043).
+- `.github/` 아래(워크플로·검사 설정)를 바꾸는 개인·작업 브랜치의 PR은 대표가 열어야 `check`를 통과한다. `branch-flow.yml`은 `pull_request_target`으로 돈다. 이 이벤트는 PR의 base가 아니라 기본 브랜치 `main`의 파일을 실행하므로, PR이 자기 검사를 고칠 수 없다. 그래서 `branch-flow.yml` 변경은 `main`에 들어간 뒤에야 적용된다. 공개 저장소라 2026-12-02부터는 이 워크플로를 허용하는 Actions 이벤트 정책도 있어야 한다(ADR-0043 개정 1).
 - 병합 방식은 merge commit만 쓴다(squash·rebase 병합은 저장소에서 꺼 두었다). 브랜치 간 이력이 어긋나지 않게 하기 위해서다.
 - 저장소는 GitHub Pro이고 규칙 집합(ruleset)이 보호 브랜치 5개에 모두 걸려 있다(ADR-0031 개정 1). 대표(저장소 관리자)는 모두 우회할 수 있다.
   - 5개 공통: PR로만 바뀌고(merge commit만), CI `policy`·`check`가 통과해야 병합되며, 강제 push·삭제를 막는다. Windows 검사 `windows`(ADR-0038)는 대표가 규칙 집합의 필수 검사에 더해야 병합을 막는다.
@@ -111,9 +111,9 @@
 - 자원 예약 점검에서 실행기와 작업 프로세스만 종료된 `unknown` 예약을 복구하려면 사람이 관련 자손 프로세스의 종료를 직접 확인해야 한다. 앱의 확인 단계 또는 `o resources recover <id> --confirm-exited`를 쓰며, 코어는 두 프로세스의 신원을 복구 직전에 다시 검사한다(ADR-0039 개정 3).
 - 에이전트 설치는 공식 npm 패키지만 앱에서 실행하고, 나머지는 공식 안내를 연다. 로그인은 새 콘솔 창의 공식 명령으로 한다.
 - 설치 파일(NSIS, 사용자별, `o.exe` 사이드카 포함): `pwsh scripts/build-installer.ps1`, `test_1` push마다 `release.yml`이 전체 검사·설치 연기 시험 뒤 프리릴리스로 올린다. 코드 서명은 `PROJECT_O_SIGN_*` 설정이 있을 때만 하고, 없으면 미서명 안내를 내고 계속한다(ADR-0038). 설치 폴더·상태 폴더 구분과 안내는 [docs/INSTALL.md](docs/INSTALL.md).
-- Linux CI(job `policy`)는 WebView 라이브러리가 없어 `cargo test/clippy`에서 `project-o`를 뺀다(`.github/workflows/guard.yml`). Windows CI(job `windows`)는 화면을 빌드한 뒤 `project-o`까지 포함해 `cargo test --workspace`와 `cargo clippy --workspace --all-targets -- -D warnings`를 돌린다(ADR-0038). Windows 전용 코드의 import·`mut`는 `#[cfg(windows)]`로 묶어 Linux clippy가 통과하게 한다.
+- Linux CI(job `linux`, 필수 검사 `policy`가 이 job과 기준 판정 job `audit`의 성공을 함께 요구)는 WebView 라이브러리가 없어 `cargo test/clippy`에서 `project-o`를 뺀다(`.github/workflows/guard.yml`). Windows CI(job `windows`)는 화면을 빌드한 뒤 `project-o`까지 포함해 `cargo test --workspace`와 `cargo clippy --workspace --all-targets -- -D warnings`를 돌린다(ADR-0038). Windows 전용 코드의 import·`mut`는 `#[cfg(windows)]`로 묶어 Linux clippy가 통과하게 한다.
 - 테스트·검사는 개발 설정으로 돌린다: `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo run -p o-cli -- scan --all`(`--release` 없이). `--release`(lto·codegen-units 1)는 설치 파일과 배포용 `o.exe`에만 쓴다. 테스트를 release로 빌드하면 파일 하나 고친 뒤 다시 빌드하는 데 약 20배 오래 걸린다(162초 대 7초).
-- CI(`guard.yml`)는 PR마다 돈다(같은 PR의 새 push는 이전 실행을 취소). push로는 다시 돌지 않고, `release.yml`이 게시 전에 같은 커밋에서 한 번 더 부른다. 저장소 내부 PR은 전체 검사(o scan, Rust 테스트·clippy, TS 테스트·타입 검사, 라이선스 검사, Windows job)를 돈다. 병합 결과가 head와 같다고 건너뛰던 규칙은 없앴다(ADR-0038). 정책·라이선스 검사기는 base에서 보존해 PR 코드 실행 전에 검사한다. 포크는 코드 실행 job을 건너뛰고 base의 `branch-flow.yml`이 거부한다. 개인 브랜치와 PR 작성자를 연결하되 워크플로 변경을 대표가 열어야 하는 기존 규칙 때문에 대표 예외를 둔다(ADR-0046). PR 없이 push만 한 개인 브랜치는 CI가 돌지 않으니 로컬에서 검사한다.
+- CI(`guard.yml`)는 PR마다 돈다(같은 PR의 새 push는 이전 실행을 취소). push로는 다시 돌지 않고, `release.yml`이 게시 전에 같은 커밋에서 한 번 더 부른다. 저장소 내부 PR은 전체 검사(o scan, Rust 테스트·clippy, TS 테스트·타입 검사, 라이선스 검사, Windows job)를 돈다. 병합 결과가 head와 같다고 건너뛰던 규칙은 없앴다(ADR-0038). 정책·라이선스·공급망 검사기는 base에서 보존해, PR 코드를 실행하지 않는 별도 job(`audit`)에서 판정한다(ADR-0050 개정 1). 포크는 코드 실행 job을 건너뛰고 `main`의 `branch-flow.yml`이 거부한다. 개인 브랜치와 PR 작성자를 연결하되 워크플로 변경을 대표가 열어야 하는 기존 규칙 때문에 대표 예외를 둔다(ADR-0046). PR 없이 push만 한 개인 브랜치는 CI가 돌지 않으니 로컬에서 검사한다.
 
 ## 프로바이더 정책 자동 차단
 

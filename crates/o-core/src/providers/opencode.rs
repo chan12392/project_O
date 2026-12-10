@@ -289,6 +289,7 @@ fn read_stream(session: &mut bool, answer: &mut String, data: &Map<String, Value
 #[cfg(test)]
 mod session_tests {
     use super::*;
+    use crate::scratch::Scratch;
     use serde_json::json;
 
     #[test]
@@ -302,25 +303,23 @@ mod session_tests {
 
     #[test]
     fn project_config_is_refused_before_the_cli_starts() {
-        let root = std::env::temp_dir().join(format!("o-opencode-config-{}", std::process::id()));
+        let scratch = Scratch::new("o-opencode-config");
+        let root = scratch.path();
         let project = root.join("project");
         fs::create_dir_all(&project).unwrap();
         fs::write(root.join("opencode.json"), "{}").unwrap();
         assert_eq!(project_config(&project), Some(root.join("opencode.json")));
-        fs::remove_file(root.join("opencode.json")).unwrap();
-        fs::remove_dir(project).unwrap();
-        fs::remove_dir(root).unwrap();
     }
 
     #[test]
     fn the_install_folder_is_not_project_config() {
-        let root = std::env::temp_dir().join(format!("o-opencode-install-{}", std::process::id()));
+        let scratch = Scratch::new("o-opencode-install");
+        let root = scratch.path();
         let project = root.join("project");
         fs::create_dir_all(&project).unwrap();
         fs::create_dir_all(root.join(".opencode").join("bin")).unwrap();
-        assert!(project_config(&project).is_none_or(|found| !found.starts_with(&root)));
+        assert!(project_config(&project).is_none_or(|found| !found.starts_with(root)));
         fs::create_dir_all(root.join(".opencode").join("plugin")).unwrap();
         assert_eq!(project_config(&project), Some(root.join(".opencode")));
-        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -1,5 +1,6 @@
 """npm audit + OSV's RustSec/GHSA data for every locked Rust package (Python 3.11+)."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -21,6 +22,16 @@ GRAFLY_RAW = "https://raw.githubusercontent.com/chan12392/grafly/{revision}/{nam
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 LOCAL = {"o-cli", "o-core", "o-guard", "project-o", "glib-variant-regression"}
 LOCKS = ("Cargo.lock", "tests/glib-variant/Cargo.lock")
+
+
+class NpmAuditFailure(ValueError):
+    """Raised when npm audit succeeds structurally but reports blocking vulnerabilities."""
+
+    def __init__(self, message, *, label, count, blocking):
+        super().__init__(message)
+        self.label = label
+        self.count = count
+        self.blocking = blocking
 
 
 def read_toml(path):
@@ -48,8 +59,8 @@ def verify_glib(root):
         raise ValueError("glib source differs from the reviewed archive + upstream two-line patch")
 
 
-def locked_packages(root):
-    packages = set()
+def locked_packages_by_lock(root):
+    by_lock = {}
     for name in LOCKS:
         lock = read_toml(root / name)
         if lock.get("version") != 4 or not lock.get("package"):
@@ -57,13 +68,38 @@ def locked_packages(root):
         glib = [p for p in lock["package"] if p["name"] == "glib"]
         if len(glib) != 1 or glib[0]["version"] != "0.18.5" or "source" in glib[0]:
             raise ValueError(f"{name}: glib must be the local 0.18.5 backport")
+        packages = set()
         for package in lock["package"]:
             source = package.get("source")
             if source == REGISTRY or (package["name"] == "glib" and source is None):
                 packages.add((package["name"], package["version"]))
             elif source is not None or package["name"] not in LOCAL:
                 raise ValueError(f"unreviewed dependency source: {package['name']} ({source})")
-    return sorted(packages)
+        by_lock[name] = packages
+    return by_lock
+
+
+def locked_packages(root):
+    return sorted(set().union(*locked_packages_by_lock(root).values()))
+
+
+def base_locked_packages_by_lock(base_root):
+    by_lock = {}
+    for name in LOCKS:
+        path = base_root / name
+        if not path.is_file():
+            by_lock[name] = set()
+            continue
+        lock = read_toml(path)
+        if lock.get("version") != 4 or not lock.get("package"):
+            raise ValueError(f"unsupported or empty base lockfile: {name}")
+        packages = set()
+        for package in lock["package"]:
+            source = package.get("source")
+            if source == REGISTRY or (package["name"] == "glib" and source is None):
+                packages.add((package["name"], package["version"]))
+        by_lock[name] = packages
+    return by_lock
 
 
 def verify_resolution(root, run=subprocess.run):
@@ -164,13 +200,39 @@ def no_compatible_fix(item):
     return fix is False or (isinstance(fix, dict) and fix.get("isSemVerMajor") is True)
 
 
-def npm_audit(folder, run=subprocess.run, fetch=request_text):
+def npm_finding_units(name, item, locked):
+    """One (package, advisory, node, locked version, role) unit per advisory and installed copy.
+
+    The base comparison works on these units rather than on a whole audit entry, so a PR that
+    removes one of two advisories (or one of two copies) still matches the base for the rest.
+    The role is "dev" for a copy the lockfile marks development-only and "prod" otherwise, so a
+    dev-only copy on the base does not cover the same copy turned into a production dependency.
+    """
+    via_keys = set()
+    for via in item.get("via") or []:
+        if isinstance(via, dict):
+            via_keys.add(str(via.get("url") or via.get("source") or via.get("title") or via.get("name") or ""))
+        else:
+            via_keys.add(f"via:{via}")
+    node_versions = set()
+    for node in item.get("nodes") or []:
+        entry = locked.get(node) if isinstance(locked, dict) else None
+        version = entry.get("version") if isinstance(entry, dict) else None
+        role = "dev" if isinstance(entry, dict) and entry.get("dev") is True else "prod"
+        node_versions.add((str(node), str(version or ""), role))
+    return frozenset((name, via, node, version, role)
+                     for via in (via_keys or {""})
+                     for node, version, role in (node_versions or {("", "", "prod")}))
+
+
+def npm_audit(folder, run=subprocess.run, fetch=request_text, lock_only=False, quiet=False, units_out=None):
     folder = Path(folder)
     command = ["cmd.exe", "/d", "/c", "npm.cmd"] if os.name == "nt" else ["npm"]
     bundled = folder.is_file()
     label = "bundled-grafly" if bundled else folder.name
     if bundled:
         revision = grafly_revision(folder)
+        locked = {}
         with tempfile.TemporaryDirectory(prefix="project-o-grafly-audit-") as directory:
             stage = Path(directory)
             for name in ("package.json", "package-lock.json"):
@@ -178,15 +240,23 @@ def npm_audit(folder, run=subprocess.run, fetch=request_text):
                 parsed = json.loads(text)
                 if not isinstance(parsed, dict) or (name == "package-lock.json" and not isinstance(parsed.get("packages"), dict)):
                     raise ValueError(f"invalid bundled-grafly {name}")
+                if name == "package-lock.json":
+                    locked = parsed.get("packages") or {}
                 (stage / name).write_text(text, encoding="utf-8")
             result = run(command + ["audit", "--json", "--package-lock-only", "--omit=dev", "--omit=optional",
                                     "--ignore-scripts", "--audit-level=low"], cwd=stage,
                          capture_output=True, text=True, timeout=120,
                          creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-        locked = {}
     else:
-        result = run(command + ["audit", "--json", "--ignore-scripts", "--audit-level=low",
-                                "--include=dev", "--include=optional", "--include=peer"], cwd=folder,
+        # npm prefers npm-shrinkwrap.json, but the dev/prod roles and the base comparison read
+        # package-lock.json, so the two could disagree.
+        if (folder / "npm-shrinkwrap.json").exists():
+            raise ValueError(f"npm-shrinkwrap.json is not accepted in {label}; use package-lock.json")
+        audit_args = ["audit", "--json", "--ignore-scripts", "--audit-level=low",
+                      "--include=dev", "--include=optional", "--include=peer"]
+        if lock_only:
+            audit_args.append("--package-lock-only")
+        result = run(command + audit_args, cwd=folder,
                      capture_output=True, text=True, timeout=120,
                      creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         lock = folder / "package-lock.json"
@@ -204,51 +274,175 @@ def npm_audit(folder, run=subprocess.run, fetch=request_text):
     for name, item in sorted(vulnerabilities.items()):
         if not isinstance(item, dict):
             raise ValueError(f"npm audit failed in {label}: malformed entry for {name}")
+        advisories = [via["url"] for via in item.get("via") or [] if isinstance(via, dict) and via.get("url")]
+        units = npm_finding_units(name, item, locked)
+        if units_out is not None:
+            units_out.update(units)
         if not bundled and no_compatible_fix(item) and dev_only_entry(locked, item):
-            advisories = [via["url"] for via in item.get("via") or [] if isinstance(via, dict) and via.get("url")]
             warnings.append(name)
-            print(f"DEV-ONLY, NO FIX: {name} ({item.get('severity')})" + (f" {' '.join(advisories)}" if advisories else ""))
+            if not quiet:
+                print(f"DEV-ONLY, NO FIX: {name} ({item.get('severity')})" + (f" {' '.join(advisories)}" if advisories else ""))
         else:
-            blocking.append(f"{name} ({item.get('severity')})")
+            blocking.append({
+                "units": units,
+                "label": f"{name} ({item.get('severity')})",
+                "name": name,
+                "severity": item.get("severity"),
+                "advisories": advisories,
+            })
     if blocking:
-        raise ValueError(f"npm audit failed in {label}: vulnerabilities={count}: {', '.join(blocking)}")
+        labels = ", ".join(entry["label"] for entry in blocking)
+        raise NpmAuditFailure(
+            f"npm audit failed in {label}: vulnerabilities={count}: {labels}",
+            label=label,
+            count=count,
+            blocking=blocking,
+        )
     if result.returncode != 0 and not warnings:
         raise ValueError(f"npm audit failed in {label}: exit={result.returncode}, vulnerabilities={count}")
     return warnings
 
 
-def main(root):
+def classify_npm_blocking(head_target, base_target, blocking, run=subprocess.run, fetch=request_text):
+    head_target = Path(head_target)
+    base_target = Path(base_target)
+    if not base_target.exists():
+        return [], list(blocking)
+    if head_target.is_file():
+        if not base_target.is_file():
+            return [], list(blocking)
+        if grafly_revision(head_target) == grafly_revision(base_target):
+            return list(blocking), []
+    else:
+        head_lock = head_target / "package-lock.json"
+        base_lock = base_target / "package-lock.json"
+        if not base_lock.is_file():
+            return [], list(blocking)
+        if head_lock.is_file() and head_lock.read_bytes() == base_lock.read_bytes():
+            return list(blocking), []
+    # Every advisory unit the base has counts, including the dev-only ones it only warned about:
+    # a fix becoming available upstream is not something the PR brought in.
+    base_units = set()
+    try:
+        npm_audit(base_target, run=run, fetch=fetch, lock_only=True, quiet=True, units_out=base_units)
+    except NpmAuditFailure:
+        pass
+    # A production copy on the base also covers the same copy becoming dev-only; the reverse
+    # (dev on the base, production in the PR) is a new exposure.
+    base_units |= {(*unit[:4], "dev") for unit in base_units if unit[4] == "prod"}
+    base_items = [entry for entry in blocking if entry["units"] <= base_units]
+    new_items = [entry for entry in blocking if not entry["units"] <= base_units]
+    return base_items, new_items
+
+
+def emit_base_warning(message):
+    print(f"PRE-EXISTING ON BASE: {message}")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::warning::PRE-EXISTING ON BASE: {message}")
+
+
+def main(root, base=None, allow_base_advisories=False):
+    root = Path(root)
+    base = Path(base) if base is not None else None
+    if allow_base_advisories and base is None:
+        print("FAIL: --allow-base-advisories requires --base", file=sys.stderr)
+        return 1
+    # The first line of every run names the mode, so a CI log shows whether the base comparison
+    # actually ran (a checker that ignored its options would not print it).
+    if base is None:
+        print("MODE: full strict (no base comparison)")
+    elif allow_base_advisories:
+        print(f"MODE: base comparison, pre-existing advisories warn (base={base})")
+    else:
+        print(f"MODE: base comparison, strict (base={base})")
     errors = []
-    for folder in (root, root / "app"):
+    new_advisories = []
+    base_advisories = []
+    npm_targets = (
+        (root, base, False),
+        (root / "app", base / "app" if base is not None else None, False),
+        (root / GRAFLY_PREPARE, base / GRAFLY_PREPARE if base is not None else None, True),
+    )
+    for head_target, base_target, bundled in npm_targets:
         try:
-            warnings = npm_audit(folder)
-            note = f"; {len(warnings)} dev-only advisories with no fix, see above" if warnings else ""
-            print(f"PASS npm audit: {folder.name} (production + development{note})")
+            warnings = npm_audit(head_target)
+            if bundled:
+                print("PASS npm audit: bundled-grafly (runtime lockfile)")
+            else:
+                note = f"; {len(warnings)} dev-only advisories with no fix, see above" if warnings else ""
+                print(f"PASS npm audit: {head_target.name} (production + development{note})")
+        except NpmAuditFailure as failure:
+            if base is None:
+                new_advisories.append(str(failure))
+            else:
+                try:
+                    base_items, new_items = classify_npm_blocking(head_target, base_target, failure.blocking)
+                except Exception as error:
+                    errors.append(f"{failure.label} base comparison failed: {error}")
+                else:
+                    for entry in base_items:
+                        detail = f"npm ({failure.label}): {entry['label']}" + (f" {' '.join(entry['advisories'])}" if entry["advisories"] else "")
+                        emit_base_warning(detail)
+                        base_advisories.append(detail)
+                    for entry in new_items:
+                        detail = f"npm ({failure.label}): {entry['label']}" + (f" {' '.join(entry['advisories'])}" if entry["advisories"] else "")
+                        print(f"NEW IN PR: {detail}")
+                        new_advisories.append(detail)
         except Exception as error:
             errors.append(str(error))
     try:
-        npm_audit(root / GRAFLY_PREPARE)
-        print("PASS npm audit: bundled-grafly (runtime lockfile)")
-    except Exception as error:
-        errors.append(str(error))
-    try:
         verify_glib(root)
         verify_resolution(root)
-        packages = locked_packages(root)
+        head_by_lock = locked_packages_by_lock(root)
+        packages = sorted(set().union(*head_by_lock.values()))
         findings = query_osv(packages)
+        base_by_lock = None
         for finding in findings:
             status = classify(finding)
             name, version, advisory = finding
             print(f"{status}: {name}@{version} {advisory}")
             if status == "VULNERABLE":
-                errors.append(f"{name}@{version}: {advisory}")
+                detail = f"{name}@{version}: {advisory}"
+                if base is None:
+                    new_advisories.append(detail)
+                else:
+                    if base_by_lock is None:
+                        base_by_lock = base_locked_packages_by_lock(base)
+                    affected_locks = [lock_name for lock_name, lock_pkgs in head_by_lock.items() if (name, version) in lock_pkgs]
+                    if affected_locks and all((name, version) in base_by_lock.get(lock_name, set()) for lock_name in affected_locks):
+                        emit_base_warning(detail)
+                        base_advisories.append(detail)
+                    else:
+                        print(f"NEW IN PR: {detail}")
+                        new_advisories.append(detail)
         print(f"Rust scan: {len(packages)} locked upstream package versions, all target platforms; glib source hash verified")
     except Exception as error:
         errors.append(str(error))
     for error in errors:
         print(f"FAIL: {error}", file=sys.stderr)
-    return 1 if errors else 0
+    for item in new_advisories:
+        print(f"FAIL: {item}", file=sys.stderr)
+    if base_advisories:
+        if allow_base_advisories:
+            print(f"WARN: {len(base_advisories)} pre-existing base advisory(ies) present; not blocking integration check (strict check still fails)")
+        else:
+            for item in base_advisories:
+                print(f"FAIL: PRE-EXISTING ON BASE: {item}", file=sys.stderr)
+    failing = bool(errors or new_advisories or (base_advisories and not allow_base_advisories))
+    return 1 if failing else 0
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description="Check npm and locked Rust dependencies for advisories.")
+    parser.add_argument("root", nargs="?", default=None, help="Repository root (default: parent of scripts/).")
+    parser.add_argument("--base", default=None, help="Directory holding base branch lockfiles for pre-existing vs PR-new comparison.")
+    parser.add_argument("--allow-base-advisories", action="store_true",
+                        help="Warn instead of failing on advisories already present in --base (never exempts new advisories or integrity errors).")
+    return parser.parse_args(argv)
 
 
 if __name__ == "__main__":
-    sys.exit(main(Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent))
+    args = parse_args(sys.argv[1:])
+    target_root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parent.parent
+    target_base = Path(args.base).resolve() if args.base else None
+    sys.exit(main(target_root, base=target_base, allow_base_advisories=args.allow_base_advisories))
