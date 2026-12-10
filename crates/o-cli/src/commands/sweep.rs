@@ -17,11 +17,16 @@ pub const SWEEP: Command = Command {
                              무시된 파일 중 지워도 되는 것(빌드 결과 등) 밖은 delete 폴더에 먼저 옮김 (없으면 만들고 경로 안내)
                              --repo를 빼면 O에 등록된 프로젝트 저장소 전체, 없으면 현재 폴더의 저장소
   o sweep --archive <브랜치> [--repo <폴더>]
-                             병합되지 않은 브랜치의 커밋을 묶음 파일로 보관한 뒤 지움 (사람만)",
+                             병합되지 않은 브랜치의 커밋을 묶음 파일로 보관한 뒤 지움 (사람만)
+  o sweep --delete-folder [<전체 경로>|default] [--json]
+                             delete 폴더 위치 보기·바꾸기 (기본 바탕화면\\delete, 앱 설정 → 일반과 같음)",
     run: sweep_main,
 };
 
 fn sweep_main(home: &Path, args: &[String]) -> i32 {
+    if args.first().map(String::as_str) == Some("--delete-folder") {
+        return delete_folder_main(home, &args[1..]);
+    }
     let (mut apply, mut as_json) = (false, false);
     let mut repos: Vec<PathBuf> = Vec::new();
     let mut archive: Option<String> = None;
@@ -90,6 +95,41 @@ fn sweep_main(home: &Path, args: &[String]) -> i32 {
         return 0;
     }
     print_report(&report);
+    0
+}
+
+/// `o sweep --delete-folder [<경로>|default] [--json]`: shows the folder, or (people only) changes it.
+fn delete_folder_main(home: &Path, args: &[String]) -> i32 {
+    let as_json = args.iter().any(|a| a == "--json");
+    let values: Vec<&String> = args.iter().filter(|a| *a != "--json").collect();
+    if values.len() > 1 {
+        return fail("--delete-folder 뒤에는 경로 하나 또는 default만 씁니다");
+    }
+    let report = match values.first() {
+        None => sweep::delete_folder_report(home),
+        Some(value) => {
+            if super::inside_agent() {
+                return fail("에이전트 안에서는 delete 폴더를 바꿀 수 없습니다. 사용자가 실행해 주세요.");
+            }
+            let path = (value.as_str() != "default").then_some(value.as_str());
+            match sweep::set_delete_folder(home, path) {
+                Ok(report) => report,
+                Err(error) => return fail(&error),
+            }
+        }
+    };
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    } else {
+        let note = if report.custom { "직접 고른 폴더" } else { "기본값" };
+        println!("delete 폴더: {} ({note})", report.path);
+        if !report.exists {
+            println!("아직 없습니다. 정리하며 처음 옮길 때 만들고 경로를 알려 드립니다.");
+        }
+        if report.custom {
+            println!("기본값: {} (되돌리기: o sweep --delete-folder default)", report.default);
+        }
+    }
     0
 }
 

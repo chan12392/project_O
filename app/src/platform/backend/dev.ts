@@ -66,6 +66,8 @@ export const devBackend: Backend = {
     if (change.percent !== undefined) query.set("percent", String(change.percent));
     return fetch(`/api/ram?${query}`, { method: "POST" }).then((r) => json<Awaited<ReturnType<Backend["setRam"]>>>(r));
   },
+  deleteFolder: () => fetch("/api/delete-folder").then((r) => json<Awaited<ReturnType<Backend["deleteFolder"]>>>(r)),
+  setDeleteFolder: (path) => fetch(`/api/delete-folder?${new URLSearchParams({ path: path ?? "default" })}`, { method: "POST" }).then((r) => json<Awaited<ReturnType<Backend["setDeleteFolder"]>>>(r)),
   billing: () => fetch("/api/billing").then((r) => json<Awaited<ReturnType<Backend["billing"]>>>(r)),
   setBilling: (mode) => fetch(`/api/billing?${new URLSearchParams({ mode })}`, { method: "POST" }).then((r) => json<Awaited<ReturnType<Backend["setBilling"]>>>(r)),
   fallback: () => fetch("/api/fallback").then((r) => json<Awaited<ReturnType<Backend["fallback"]>>>(r)),

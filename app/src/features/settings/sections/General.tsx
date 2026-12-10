@@ -1,17 +1,19 @@
 import { SlidersHorizontal } from "lucide-react";
+import { useEffect, useState } from "react";
 
 import { sessionsShown, updateSettings, useSettings, type CloseAction, type StartScreen } from "../../../data/settings.ts";
-import { Segmented, SettingsRow, Switch } from "../../../ui/controls.tsx";
+import type { Backend, DeleteFolderReport } from "../../../platform/backend/index.ts";
+import { BUTTON_SECONDARY, Segmented, SettingsRow, Switch } from "../../../ui/controls.tsx";
 import { Rows, Section, type SettingsSectionDef } from "../Section.tsx";
 
 export const GENERAL_SECTION = {
   id: "general",
   title: "일반",
   icon: SlidersHorizontal,
-  render: ({ source }) => <GeneralSection demo={source === "demo"} />,
+  render: ({ api, source }) => <GeneralSection api={api} demo={source === "demo"} />,
 } as const satisfies SettingsSectionDef;
 
-function GeneralSection({ demo }: { demo: boolean }) {
+function GeneralSection({ api, demo }: { api: Backend; demo: boolean }) {
   const settings = useSettings();
   const sessions = sessionsShown(settings, demo);
   return (
@@ -53,6 +55,7 @@ function GeneralSection({ demo }: { demo: boolean }) {
             />
           }
         />
+        <DeleteFolderRow api={api} />
         {/* What the app does, not a choice it does not offer yet. */}
         <SettingsRow
           label="실시간 갱신"
@@ -61,5 +64,40 @@ function GeneralSection({ demo }: { demo: boolean }) {
         />
       </Rows>
     </Section>
+  );
+}
+
+/** `o sweep` moves files it would lose into this folder before deleting (ADR-0054); Desktop\delete by default. */
+function DeleteFolderRow({ api }: { api: Backend }) {
+  const [report, setReport] = useState<DeleteFolderReport>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { void api.deleteFolder().then(setReport, (e) => setError(`지금 위치를 읽지 못했습니다: ${String(e)}`)); }, [api]);
+  const save = async (path: string | null) => {
+    setBusy(true);
+    try { setReport(await api.setDeleteFolder(path)); setError(""); }
+    catch (e) { setError(`저장하지 못했습니다: ${String(e)}`); }
+    finally { setBusy(false); }
+  };
+  const pick = async () => {
+    const picked = await api.pickFolder?.("delete 폴더로 쓸 폴더 고르기");
+    if (picked) await save(picked);
+  };
+  return (
+    <SettingsRow
+      label="delete 폴더"
+      description={<>
+        병합이 끝난 워크트리·브랜치를 정리할 때(<code>o sweep</code>) 지우기 전에 남겨 둘 파일과 보관 묶음을 옮겨 두는 곳입니다. 기본은 바탕화면의 delete 폴더이고, 폴더가 없으면 처음 옮길 때 만들고 그 경로를 알려 드립니다.
+        {report && <span className="block break-all tabular-nums">
+          지금: {report.path} ({report.custom ? "직접 고른 폴더" : "기본값"}{report.exists ? "" : ", 아직 없음"})
+        </span>}
+        {!api.pickFolder && <span className="block">폴더 고르기는 데스크톱 앱에서 쓸 수 있습니다. 터미널에서는 <code>o sweep --delete-folder &lt;전체 경로&gt;</code>.</span>}
+        {error && <span role="alert" className="block text-destructive">{error}</span>}
+      </>}
+      control={<div className="flex gap-2">
+        {api.pickFolder && <button type="button" className={BUTTON_SECONDARY} disabled={!report || busy} onClick={() => void pick()}>폴더 고르기</button>}
+        <button type="button" className={BUTTON_SECONDARY} disabled={!report?.custom || busy} onClick={() => void save(null)}>기본으로</button>
+      </div>}
+    />
   );
 }

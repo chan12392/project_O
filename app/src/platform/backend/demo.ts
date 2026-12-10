@@ -1,4 +1,4 @@
-import type { AgentId, Backend, BillingReport, BudgetReport, BudgetState, GraphDeepResult, GraphLink, GraphNode, GraphSettings, GraphView, LeadModel, LeadProvider, ListedProject, ProjectList, ProviderBudget, RamReport, TermChunk, TermSession, TokenCounts, TokenGroup, DreamDoc, DreamChange, DreamGraph, DreamPage } from "./types.ts";
+import type { AgentId, Backend, BillingReport, BudgetReport, BudgetState, GraphDeepResult, GraphLink, GraphNode, GraphSettings, GraphView, LeadModel, LeadProvider, ListedProject, ProjectList, ProviderBudget, RamReport, DeleteFolderReport, TermChunk, TermSession, TokenCounts, TokenGroup, DreamDoc, DreamChange, DreamGraph, DreamPage } from "./types.ts";
 import { LEAD_TAB_MAX, type LeadShow, type LeadTab } from "../../../../src/core/lead.ts";
 import { folderKey, sameFolder } from "../../../../src/core/projects.ts";
 import { b64ToBytes, bytesToB64 } from "../../../../src/core/terminal.ts";
@@ -45,6 +45,8 @@ function demoBudget(percent: number, enabled: boolean): BudgetReport {
 let demoPercent = 13;
 let demoEnabled = true;
 const demoRam: RamReport = { enabled: true, percent: 70, used: 58 };
+const DEMO_DELETE = "C:\\Users\\demo\\Desktop\\delete";
+const demoDelete: DeleteFolderReport = { path: DEMO_DELETE, default: DEMO_DELETE, custom: false, exists: false };
 const demoBilling: BillingReport = { mode: "warn" };
 const demoFallback: import("./types.ts").FallbackSettings = { enabled: false, target: null };
 
@@ -359,6 +361,8 @@ export const demoBackend: Backend = {
   setBudgetEnabled: async (enabled) => demoBudget(demoPercent, (demoEnabled = enabled)),
   ram: async () => ({ ...demoRam }),
   setRam: async (change) => ({ ...Object.assign(demoRam, change) }),
+  deleteFolder: async () => ({ ...demoDelete }),
+  setDeleteFolder: async (path) => ({ ...Object.assign(demoDelete, { path: path ?? DEMO_DELETE, custom: path !== null }) }),
   billing: async () => ({ ...demoBilling }),
   setBilling: async (mode) => ({ ...Object.assign(demoBilling, { mode }) }),
   fallback: async () => ({ ...demoFallback }),

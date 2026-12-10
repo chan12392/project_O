@@ -38,6 +38,8 @@
 
 `~/Desktop/delete/project_O-sweep-<시각>`(바탕화면이 없으면 상태 폴더 옆 `project_O-archive`). 필요할 때만 만들고, `delete` 폴더가 없었으면 만든 뒤 그 경로를 출력에 알린다(2026-12-11 개정).
 
+delete 폴더 위치는 사람이 바꿀 수 있다(2026-12-11 개정): 앱 설정 → 일반 → delete 폴더(폴더 고르기·기본으로), 또는 `o sweep --delete-folder <전체 경로>|default`. O 설정 파일(`settings.json`의 `deleteFolder`)에 두고, 전체 경로만 받으며 O 상태 폴더 안은 거부한다. 비우면 기본(바탕화면\delete)으로 돌아간다. 에이전트 안에서는 보기만 된다.
+
 ### 실행 주체
 
 미리 보기는 누구나, 에이전트 안에서도 쓸 수 있다. `--apply`와 `--archive`는 사람 전용이다(에이전트 안이면 거부).

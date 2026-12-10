@@ -86,10 +86,12 @@ pub async fn projects_check(paths: Vec<String>) -> Result<Vec<Checked>, String> 
 }
 
 /// The native folder picker; `None` when the person cancels. Registering is a separate call.
+/// `title` names what the folder is for (Settings → 일반 → delete 폴더 passes its own).
 #[tauri::command]
-pub async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
+pub async fn pick_folder(app: AppHandle, title: Option<String>) -> Result<Option<String>, String> {
     blocking(move || {
-        let picked = app.dialog().file().set_title("목록에 넣을 프로젝트 폴더 고르기").blocking_pick_folder();
+        let title = title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "목록에 넣을 프로젝트 폴더 고르기".into());
+        let picked = app.dialog().file().set_title(title).blocking_pick_folder();
         picked.and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
     })
     .await

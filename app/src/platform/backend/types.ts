@@ -228,6 +228,10 @@ export interface Backend {
   ram(): Promise<RamReport>;
   /** Saves the RAM cap's switch and/or percent (50–95) and returns the new report. */
   setRam(change: RamChange): Promise<RamReport>;
+  /** Where `o sweep` moves files before deleting (`o sweep --delete-folder --json`, ADR-0054). */
+  deleteFolder(): Promise<DeleteFolderReport>;
+  /** Saves the delete folder; null goes back to the default (Desktop\delete). */
+  setDeleteFolder(path: string | null): Promise<DeleteFolderReport>;
   /** Whether a CLI auth variable only warns or keeps cards, leads and reviews from starting (`o billing --json`, ADR-0035 개정 1). */
   billing(): Promise<BillingReport>;
   /** Saves the API billing mode (`o billing --warn|--subscription`) and returns the new report. */
@@ -335,7 +339,7 @@ export interface Backend {
   /** Which of these folders may be listed, each with the reason when not. */
   projectsCheck(paths: string[]): Promise<ProjectCheck[]>;
   /** The native folder picker (desktop only); null when cancelled or unavailable. */
-  pickFolder?(): Promise<string | null>;
+  pickFolder?(title?: string): Promise<string | null>;
 }
 
 export interface ScheduleRequest {
@@ -356,6 +360,16 @@ export interface RamReport {
   used: number | null;
 }
 export type RamChange = { enabled?: boolean; percent?: number };
+
+export interface DeleteFolderReport {
+  path: string;
+  /** Desktop\delete, or a folder beside O's state folder on a PC with no Desktop. */
+  default: string;
+  /** Whether the person chose `path`. */
+  custom: boolean;
+  /** A sweep makes the folder when it first moves something there, and says where. */
+  exists: boolean;
+}
 
 /** `warn` passes CLI auth variables and only warns; `subscription` refuses to start while one is set (ADR-0035 개정 1). */
 export type BillingMode = "warn" | "subscription";

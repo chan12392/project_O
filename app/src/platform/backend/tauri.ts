@@ -55,6 +55,8 @@ export function tauriBackend(invoke: Invoke): Backend {
     setBudgetEnabled: async (enabled) => JSON.parse((await invoke("budget_set_enabled", { enabled })) as string) as BudgetReport,
     ram: () => invoke("ram_get") as ReturnType<Backend["ram"]>,
     setRam: (change) => invoke("ram_set", { enabled: null, percent: null, ...change }) as ReturnType<Backend["setRam"]>,
+    deleteFolder: () => invoke("sweep_folder_get") as ReturnType<Backend["deleteFolder"]>,
+    setDeleteFolder: (path) => invoke("sweep_folder_set", { path }) as ReturnType<Backend["setDeleteFolder"]>,
     billing: () => invoke("billing_get") as ReturnType<Backend["billing"]>,
     setBilling: (mode) => invoke("billing_set", { mode }) as ReturnType<Backend["setBilling"]>,
     fallback: () => invoke("fallback_get") as ReturnType<Backend["fallback"]>,
@@ -121,6 +123,6 @@ export function tauriBackend(invoke: Invoke): Backend {
     projectsRoot: ({ path, reset, create }) => invoke("projects_root", { path: path ?? null, reset: Boolean(reset), create: Boolean(create) }) as Promise<ProjectList>,
     projectsCheck: (paths) => invoke("projects_check", { paths }) as Promise<ProjectCheck[]>,
     // The native picker opens from Rust; the screen gets the chosen path or null.
-    pickFolder: () => invoke("pick_folder") as Promise<string | null>,
+    pickFolder: (title) => invoke("pick_folder", { title: title ?? null }) as Promise<string | null>,
   };
 }
