@@ -44,6 +44,21 @@ impl GitProbe for OtherRepoOnMain {
     }
 }
 
+/// project_O lives under C:/repo; C:/other is another repository on main.
+struct TwoRepos;
+
+impl GitProbe for TwoRepos {
+    fn branch(&self, _dir: &str) -> String {
+        "main".to_string()
+    }
+    fn is_mirror(&self, _dir: &str) -> bool {
+        false
+    }
+    fn repo_kind(&self, dir: &str) -> Option<bool> {
+        if dir.starts_with("C:/repo") { Some(true) } else if dir.starts_with("C:/other") { Some(false) } else { None }
+    }
+}
+
 fn bash(command: &str) -> Value {
     json!({ "tool_name": "Bash", "tool_input": { "command": command }, "cwd": "C:/repo" })
 }
@@ -866,4 +881,19 @@ fn bypass_switches_open_only_when_the_person_allows_them() {
     // Every other rule still holds with the switch open.
     assert!(blocked(&bash(&format!("cat ~/.codex/{}", concat!("auth", ".json"))), &BypassOpen));
     assert!(blocked(&bash("git push origin main"), &BypassOpen));
+}
+
+#[test]
+fn branch_flow_rules_stay_with_project_o() {
+    // Another repository worked on from a project_O session keeps its own branch rules.
+    assert!(passes(&bash("cd C:/other && git checkout -b staging && git commit -m x"), &TwoRepos));
+    assert!(passes(&bash("git -C C:/other push origin main"), &TwoRepos));
+    // project_O itself, a temp file named, or a later move: the rules still apply.
+    assert!(blocked(&bash("git commit -m x"), &TwoRepos));
+    assert!(blocked(&bash("git commit -F C:/tmp/msg.txt"), &TwoRepos));
+    assert!(blocked(&bash("git commit -m x; cd C:/other"), &TwoRepos));
+    assert!(blocked(&bash("cd C:/other && git -C C:/repo push origin main"), &TwoRepos));
+    // A session opened in another repository is not project_O's.
+    let other = json!({ "tool_name": "Bash", "tool_input": { "command": "git checkout -b staging" }, "cwd": "C:/other/app" });
+    assert!(passes(&other, &TwoRepos));
 }

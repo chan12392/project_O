@@ -116,6 +116,11 @@ pub trait GitProbe {
     fn bypass_allowed(&self) -> bool {
         false
     }
+    /// `None` outside a git work tree, else whether `dir` is a project_O checkout. Probes that
+    /// don't say are a project_O checkout, so they keep every branch-flow rule.
+    fn repo_kind(&self, _dir: &str) -> Option<bool> {
+        Some(true)
+    }
 }
 
 const READ_ONLY_REASON: &str =
@@ -149,9 +154,14 @@ pub fn review(input: &Value, git: &dyn GitProbe) -> Vec<String> {
         // bypass switches only matter on an agent CLI's command line.
         reasons.extend(command_rule_reasons(&command, bypass_open));
         if plain != command { reasons.extend(command_rule_reasons(&plain, bypass_open)); }
-        reasons.extend(git_reasons(&command, &current_branch));
-        if plain != command { reasons.extend(git_reasons(&plain, &current_branch)); }
-        reasons.extend(merge_reasons(&command, &cwd, git));
+        // The branch flow is project_O's own (AGENTS.md): a session opened in project_O that works on
+        // another repository leaves that repository to its own rules.
+        let targets = shell_targets(&command, &cwd);
+        if flow_rules_apply(&command, &cwd, &targets, git) {
+            reasons.extend(git_reasons(&command, &current_branch));
+            if plain != command { reasons.extend(git_reasons(&plain, &current_branch)); }
+            reasons.extend(merge_reasons(&command, &cwd, git));
+        }
         reasons.extend(gh_write_reasons(&command));
         if plain != command { reasons.extend(gh_write_reasons(&plain)); }
         // Reading a guard file is fine; anything else that names one may change it.
@@ -161,7 +171,6 @@ pub fn review(input: &Value, git: &dyn GitProbe) -> Vec<String> {
             reasons.push(GUARD_FILE_REASON.into());
         }
         // A mirror is read-only whether the command runs in it or names it from elsewhere.
-        let targets = shell_targets(&command, &cwd);
         if (protected_state(&cwd) || targets.as_ref().is_ok_and(|found| found.iter().any(|p| protected_state(p)))) && !read_only_shell_reasons(&command).is_empty() {
             reasons.push("O 상태·프로필 폴더는 도구로 직접 바꿀 수 없습니다. O의 정해진 명령을 사용하세요".into());
         }
@@ -1167,9 +1176,10 @@ impl GitProbe for RealGit {
     /// called, or by the guard's own rule file in HEAD: worktrees share one config, so renaming
     /// or removing `origin` from a personal checkout must not turn the mirrors writable.
     fn is_mirror(&self, dir: &str) -> bool {
-        READ_ONLY_BRANCHES.contains(&self.branch(dir).as_str())
-            && (git_at(dir, &["config", "--get-regexp", r"^remote\..*\.url$"]).lines().any(|line| line.split_whitespace().nth(1).is_some_and(|url| PROJECT_REMOTE.is_match(url)))
-                || git_at(dir, &["cat-file", "-t", "HEAD:crates/o-guard/src/rules.rs"]) == "blob")
+        READ_ONLY_BRANCHES.contains(&self.branch(dir).as_str()) && project_checkout(dir)
+    }
+    fn repo_kind(&self, dir: &str) -> Option<bool> {
+        (git_at(dir, &["rev-parse", "--is-inside-work-tree"]) == "true").then(|| project_checkout(dir))
     }
     fn pr_base(&self, dir: &str, selector: Option<&str>, repo: Option<&str>) -> Option<String> {
         let mut args = vec!["pr", "view"];
@@ -1186,6 +1196,31 @@ impl GitProbe for RealGit {
     fn gh_login(&self, dir: &str) -> Option<String> {
         Some(run_at("gh", dir, &["api", "user", "--jq", ".login"])).filter(|login| !login.is_empty())
     }
+}
+
+fn project_checkout(dir: &str) -> bool {
+    git_at(dir, &["config", "--get-regexp", r"^remote\..*\.url$"]).lines().any(|line| line.split_whitespace().nth(1).is_some_and(|url| PROJECT_REMOTE.is_match(url)))
+        || git_at(dir, &["cat-file", "-t", "HEAD:crates/o-guard/src/rules.rs"]) == "blob"
+}
+
+/// Whether the branch-flow rules (protected branches, branch names, owner-only merges) apply: when
+/// any repository the command names is project_O, or it runs in its folder. A command that starts by
+/// moving into another repository (`cd`, `git -C`) runs there, not in its folder. When the targets
+/// can't be told, the rules apply.
+fn flow_rules_apply(command: &str, cwd: &str, targets: &Result<Vec<String>, String>, git: &dyn GitProbe) -> bool {
+    let Ok(found) = targets else { return true };
+    let kinds: Vec<bool> = found.iter().filter_map(|dir| git.repo_kind(dir)).collect();
+    if kinds.contains(&true) {
+        return true;
+    }
+    let first = split_unquoted(command).first().map(|part| shell_words(part)).unwrap_or_default();
+    let moves_first = first.first().is_some_and(|word| {
+        MOVE_COMMANDS.contains(&word.to_ascii_lowercase().as_str()) || (matches!(word.as_str(), "git" | "git.exe") && first.get(1).is_some_and(|flag| flag == "-C"))
+    });
+    if moves_first && !kinds.is_empty() {
+        return false;
+    }
+    git.repo_kind(cwd) != Some(false)
 }
 
 /// Whether `dir` (or the folder of a file path) is a project_O protected-branch mirror.
