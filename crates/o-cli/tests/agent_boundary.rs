@@ -7,7 +7,10 @@ fn a_path_shadow_cannot_change_the_guards_branch_probe() {
     let dir = std::env::temp_dir().join(format!("o-hook-path-{}", o_core::run::store::new_run_id(chrono::Utc::now())));
     std::fs::create_dir_all(&dir).unwrap();
     let git = o_core::sys::resolve::installed_program("git").unwrap();
-    assert!(o_core::sys::proc::hide_window(Command::new(git).args(["init", "-q", "-b", "main"]).current_dir(&dir)).status().unwrap().success());
+    assert!(o_core::sys::proc::hide_window(Command::new(&git).args(["init", "-q", "-b", "main"]).current_dir(&dir)).status().unwrap().success());
+    // The branch-flow rules are project_O's own (ADR-0053 개정 1): the checkout names its remote.
+    let remote = ["remote", "add", "origin", "https://github.com/chan12392/project_O.git"];
+    assert!(o_core::sys::proc::hide_window(Command::new(&git).args(remote).current_dir(&dir)).status().unwrap().success());
     let shadow = dir.join("bin");
     std::fs::create_dir(&shadow).unwrap();
     #[cfg(windows)]
@@ -49,7 +52,7 @@ fn marked_agents_cannot_start_work_through_cli() {
             vec!["stop", "run"], vec!["lead", "stop"], vec!["lead", "stop-all", "--project", "x"], vec!["lead", "forward", "20261109-x-f1"],
             vec!["resources", "recover", "3", "--confirm-exited"],
             vec!["schedule", "run", "test"], vec!["image", "read"], vec!["projects", "open", "x"],
-            vec!["lead", "new"], vec!["lead", "attach"], vec!["sync-mirror", "x"], vec!["events", "other-run"], vec!["runs"],
+            vec!["lead", "new"], vec!["lead", "attach"], vec!["events", "other-run"], vec!["runs"],
             // The sandbox check makes a model call; only a person starts it (ADR-0040 개정 1).
             vec!["agents", "setup", "codex"],
             vec!["issues", "record", "finding.json"], vec!["issues", "classify", "1", "external"], vec!["issues", "resolve", "1", "run", "card", "evidence"], vec!["issues", "reopen", "1"],

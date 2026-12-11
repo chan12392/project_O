@@ -82,3 +82,29 @@ fn sweep_previews_then_removes_only_merged_idle_work() {
     assert_eq!(applied.archive, None, "nothing needed keeping");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn delete_folder_is_a_setting_with_the_desktop_default() {
+    let base = std::env::temp_dir().join(format!("o-sweep-folder-{}", std::process::id()));
+    let home = base.join("project_O");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&home).unwrap();
+    let first = sweep::delete_folder_report(&home);
+    assert!(!first.custom);
+    assert_eq!(first.path, first.default);
+    assert_eq!(sweep::delete_folder(&home), sweep::default_delete_folder(&home));
+
+    let chosen = base.join("keep");
+    let saved = sweep::set_delete_folder(&home, Some(&chosen.to_string_lossy())).unwrap();
+    assert!(saved.custom && !saved.exists);
+    assert_eq!(sweep::delete_folder(&home), chosen);
+
+    assert!(sweep::set_delete_folder(&home, Some("relative/keep")).is_err());
+    assert!(sweep::set_delete_folder(&home, Some(&home.join("inside").to_string_lossy())).is_err());
+    assert_eq!(sweep::delete_folder(&home), chosen, "a refused path leaves the setting alone");
+
+    let reset = sweep::set_delete_folder(&home, None).unwrap();
+    assert!(!reset.custom);
+    assert_eq!(reset.path, reset.default);
+    let _ = std::fs::remove_dir_all(&base);
+}

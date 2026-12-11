@@ -23,7 +23,7 @@ ADR-0013 §1은 카드·총괄·PR 검토를 기본으로 "project_O 프로필"(
 
 - 실행 설정의 프로필 선택: `Profile`, `RunMode.profile`, 앱 설정 → 에이전트의 "project_O 프로필 사용"과 입력창의 "project_O 프로필 / 내 설정" 칩.
 - 모든 `o` 명령의 `--profile`과 `--clean`(`o dispatch`, `o check`, `o lead send|dispatch|models`, `o review`, `o usage`, `o graph deep`, `o schedule`, `o agents models`). 주면 옵션이 제거됐다는 한국어 오류(ADR-0052)로 실패한다. 조용히 무시하지 않는다. `o agents models`의 `--own`도 함께 없앤다.
-- `agents::clean` 전체: 프로필 홈, 깨끗한 환경(`env_clear`와 남길 시스템 변수 목록, `ORCA_TERMINAL_ID`·`BEAKHO_RELEASE`·`CLAUDECODE` 등을 지우던 처리), 프로필 로그인·오염 검사(`doctor`)·점검, 상위 폴더 지시 파일 검사, 프로필 메시지 "로그인 필요(<id>)", 정책 규칙 "프로필 미지원"(`profile-unsupported`), 프로필 계획에서 Devin 카드의 환경을 시스템·홈·Devin 변수로 줄이던 처리(ADR-0043 C4).
+- `agents::clean` 전체: 프로필 홈, 깨끗한 환경(`env_clear`와 남길 시스템 변수 목록, `ORCA_TERMINAL_ID`·`CLAUDECODE` 등을 지우던 처리), 프로필 로그인·오염 검사(`doctor`)·점검, 상위 폴더 지시 파일 검사, 프로필 메시지 "로그인 필요(<id>)", 정책 규칙 "프로필 미지원"(`profile-unsupported`), 프로필 계획에서 Devin 카드의 환경을 시스템·홈·Devin 변수로 줄이던 처리(ADR-0043 C4).
 - Codex 샌드박스 준비 점검(ADR-0040 전체): `providers/codex_sandbox.rs`, `sandbox-check.json`, 정책 규칙 `profile-not-ready`, 카드 시작 직전 재확인, 설정 화면의 "Codex 샌드박스 점검", `o agents setup codex`, 프로필 Codex의 `<에이전트 루트>/codex/tmp` 임시 폴더, 총괄 프롬프트의 "준비되지 않은 에이전트" 줄.
 - `o agents path|login|shell|doctor|setup` 하위 명령. 남는 것은 `o agents status|install|open-login|terminal|list|models`(모두 `--clean`·`--own`·`--profile` 없이)다.
 - 에이전트 목록(catalog)의 프로필 열(`profileSupported`, `profile`), 에이전트 상태 JSON의 `profile`·`profileUnsupported`·`profileNotReady`, `o dispatch`·`o review` JSON 출력의 `profile`·`clean`.

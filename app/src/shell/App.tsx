@@ -184,7 +184,7 @@ function MainWindow() {
   const { sessions: termSessions, refresh: refreshTerms } = useTermSessions(api, leadEnabled && Boolean(project?.path));
   const [terminalPicks, setTerminalPicks] = useState<Readonly<Record<string, boolean>>>({});
   const leadTermSession = sessionForThread(termSessions, lead.selected);
-  const terminalOn = Boolean(project?.path && lead.selected && (terminalPicks[lead.selected] ?? (leadTermSession !== undefined || settings.leadAgent === "agy")));
+  const terminalOn = Boolean(project?.path && lead.selected && (terminalPicks[lead.selected] ?? leadTermSession !== undefined));
   const projectNow = useRef(project?.path);
   projectNow.current = project?.path;
   const [pickTab] = useState(terminalPicker);

@@ -9,7 +9,6 @@ use o_core::run::store::is_run_id;
 
 mod about;
 mod agents;
-mod agy;
 mod billing;
 mod fallback;
 mod budget;
@@ -24,7 +23,6 @@ mod issues;
 #[cfg(windows)]
 mod job_watch;
 mod lead;
-mod mirror;
 mod msg;
 mod projects;
 mod ram;
@@ -71,7 +69,6 @@ pub const COMMANDS: &[Command] = &[
     ram::RAM,
     billing::BILLING,
     fallback::FALLBACK,
-    agy::AGY,
     yolo::YOLO,
     runs::RUNS,
     sessions::SESSIONS,
@@ -83,7 +80,6 @@ pub const COMMANDS: &[Command] = &[
     dream::DREAM,
     guard::HOOK,
     guard::SCAN,
-    mirror::SYNC_MIRROR,
     agents::AGENTS,
     about::ABOUT,
     dispatch::RUN,
@@ -119,7 +115,7 @@ pub fn help() -> &'static str {
 
 /// Whether a lead turn or a card runs this `o`. Such a caller may read settings but not
 /// start work or change what the person decides.
-pub use o_core::agents::agy::{inside_agent, inside_card};
+pub use o_core::agents::{inside_agent, inside_card};
 
 fn fail(message: &str) -> i32 {
     eprintln!("{message}");

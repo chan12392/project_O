@@ -49,6 +49,10 @@ pub fn cached(home: &Path, provider: ProviderId, cwd: &Path) -> Option<Catalog> 
 }
 
 pub fn parse(provider: ProviderId, text: &str) -> Vec<Model> {
+    if provider == ProviderId::Agy {
+        let efforts: Vec<String> = super::get(provider).lead_efforts().iter().map(|s| (*s).into()).collect();
+        return super::agy::parse_agy_models(text).into_iter().map(|m| Model { id: m.id, label: m.label, hint: m.hint, efforts: efforts.clone() }).collect();
+    }
     if provider == ProviderId::OpenCode {
         return super::opencode::parse_models(text).into_iter().map(|m| Model { id: m.id, label: m.label, hint: m.hint, efforts: Vec::new() }).collect();
     }
@@ -95,13 +99,13 @@ pub fn catalog(home: &Path, provider: ProviderId, cwd: &Path, refresh: bool) -> 
     }
     let result = (|| {
         let cli = cli.ok_or_else(|| format!("{provider} CLI를 찾지 못했습니다"))?;
-        if matches!(provider, ProviderId::Agy | ProviderId::Devin) { return Err("이 에이전트는 자동 모델 목록 조회를 지원하지 않습니다".into()); }
+        if provider == ProviderId::Devin { return Err("이 에이전트는 자동 모델 목록 조회를 지원하지 않습니다".into()); }
         let mut command = Command::new(&cli.command);
         command.args(&cli.prefix).current_dir(cwd);
         command.envs(super::get(provider).check_env().iter().copied());
         let input = match provider {
             ProviderId::Codex => { command.args(["debug", "models"]); None }
-            ProviderId::OpenCode => { command.arg("models"); None }
+            ProviderId::OpenCode | ProviderId::Agy => { command.arg("models"); None }
             ProviderId::Claude => {
                 command.args(["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--setting-sources", "user", "--settings", "{\"disableAllHooks\":true}", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}"]);
                 Some("{\"type\":\"control_request\",\"request_id\":\"o-models\",\"request\":{\"subtype\":\"initialize\"}}\n")
@@ -123,12 +127,12 @@ pub fn catalog(home: &Path, provider: ProviderId, cwd: &Path, refresh: bool) -> 
             }
         }
     }
-    catalog.unavailable_reason = if matches!(provider, ProviderId::Agy | ProviderId::Devin) { Some("자동 모델·effort 조회를 지원하지 않습니다".into()) }
+    catalog.unavailable_reason = if provider == ProviderId::Devin { Some("자동 모델·effort 조회를 지원하지 않습니다".into()) }
         else {
             let status = crate::agents::status_of(provider);
             if !status.installed { Some("CLI 미설치".into()) } else if status.logged_in != Some(true) { Some("로그인 상태 미확인".into()) } else { None }
         };
-    catalog.worker_available = catalog.unavailable_reason.is_none() && !super::get(provider).terminal_card();
+    catalog.worker_available = catalog.unavailable_reason.is_none();
     save(&path, catalog)
 }
 
@@ -167,7 +171,7 @@ pub fn validate(catalog: &Catalog, model: &str, effort: Option<&str>) -> Result<
 }
 
 pub fn worker_prompt(home: &Path, cwd: &Path) -> String {
-    let models: Vec<Value> = ProviderId::ALL.into_iter().filter(|p| !matches!(p, ProviderId::Agy | ProviderId::Devin)).map(|provider| {
+    let models: Vec<Value> = ProviderId::ALL.into_iter().filter(|p| *p != ProviderId::Devin).map(|provider| {
         match cached(home, provider, cwd) {
             Some(c) => json!({"provider":provider,"available":c.worker_available,"reason":c.unavailable_reason,"stale":c.stale,"models":c.models}),
             None => json!({"provider":provider,"available":null,"reason":"모델 목록 미확인: 사용자 지정 모델만 선택 가능"}),

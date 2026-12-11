@@ -1,6 +1,7 @@
-//! Antigravity: `agy -p` with a stream-json stdout. Its allow rules match whole
-//! commands only, so a card gets two fixed team commands and nothing else; it
-//! signs in through the system, and `-p /usage` reports quota without a model turn.
+//! Antigravity: `agy -p` with a stream-json stdout, a headless card like the others
+//! (ADR-0055). Its allow rules match whole commands only, so a card gets two fixed team
+//! commands and nothing else; it signs in through the system, `agy models` lists its
+//! models and `-p /usage` reports quota without a model turn.
 
 use std::collections::BTreeMap;
 
@@ -28,10 +29,6 @@ const USAGE: [&str; 6] = ["-p", "/usage", "--output-format", "json", "--print-ti
 const LEAD_DENY: [&str; 5] = ["write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)"];
 
 impl Provider for Agy {
-    fn terminal_card(&self) -> bool { true }
-
-    fn daily_budget(&self) -> bool { false }
-
     fn launch(&self, card: &Card, _plan: &Plan, team: &TeamChannel, prompt: String, env: BTreeMap<String, String>) -> LaunchSpec {
         // agy allow-rules match whole commands only, so it gets two fixed ones and
         // writes what it sends to its outbox file first (see `o msg post`).
@@ -123,7 +120,7 @@ impl Provider for Agy {
 
     /// `agy models` lists the models this sign-in may use, one `id<TAB>name` per line.
     fn lead_models(&self) -> Result<Vec<ModelChoice>, String> {
-        Err(crate::policy::AGY_UNAVAILABLE.into())
+        super::list_command("agy", connection("agy").models, &[NO_UPDATE]).map(|out| parse_agy_models(&out))
     }
 
     fn stream_reader(&self) -> ReadLine {
@@ -160,7 +157,10 @@ impl Provider for Agy {
     }
 
     fn usage_windows(&self) -> Option<Result<Vec<UsageWindow>, String>> {
-        Some(Err(crate::policy::AGY_UNAVAILABLE.into()))
+        Some(super::list_command("agy", &USAGE, &[NO_UPDATE]).and_then(|out| {
+            let windows = parse_agy_usage(&out);
+            if windows.is_empty() { Err("agy 사용량을 읽지 못했습니다 (로그인 확인)".into()) } else { Ok(windows) }
+        }))
     }
 }
 

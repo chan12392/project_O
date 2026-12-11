@@ -2195,7 +2195,7 @@ dependencies = [
 
 [[package]]
 name = "o-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "o-core",
@@ -2207,7 +2207,7 @@ dependencies = [
 
 [[package]]
 name = "o-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2224,7 +2224,7 @@ dependencies = [
 
 [[package]]
 name = "o-guard"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "regex",
  "serde",
@@ -2726,7 +2726,7 @@ dependencies = [
 
 [[package]]
 name = "project-o"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "o-core",

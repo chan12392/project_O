@@ -5,5 +5,5 @@ pub mod hook;
 pub mod rules;
 pub mod scan;
 
-pub use hook::{hook_main, is_mirror, review, GitProbe, RealGit, PERSONAL_BRANCHES};
+pub use hook::{hook_main, review, GitProbe, RealGit, PERSONAL_BRANCHES};
 pub use scan::scan_main;

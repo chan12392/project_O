@@ -970,22 +970,9 @@ fn autorun() {
     assert_eq!(starts.load(Ordering::SeqCst), 1);
     let blocked_schedule = lead::send_with_scheduled_autorun(&scheduled_home, &request(&scheduled_project, "예약"), spawner.as_ref(), &start).unwrap();
     assert!(blocked_schedule.iter().any(|e| matches!(e, LeadEvent::AutoRun { reason: Some(reason), .. } if reason.contains("진행 중"))));
-    let (agy_home, agy_project) = setup("autorun-agi-policy");
-    init_git(&agy_project);
-    let mut agy_plan = good_plan();
-    agy_plan["cards"][0]["provider"] = json!("agy");
-    agy_plan["cards"][0].as_object_mut().unwrap().remove("effort");
-    let (agy_spawner, _) = fake(claude_answer("session", &plan_answer(agy_plan)));
-    let agy = lead::send_with_scheduled_autorun(&agy_home, &request(&agy_project, "예약"), agy_spawner.as_ref(), &start).unwrap();
-    assert!(agy.iter().any(|e| matches!(e, LeadEvent::AutoRun { reason: Some(reason), .. } if reason.contains("Antigravity"))));
-    assert!(!agy.iter().any(|e| matches!(e, LeadEvent::Dispatch { .. })));
-    o_core::agents::agy::set(&agy_home, o_core::agents::agy::Change { workers: Some(true), ack: Some(true), ..Default::default() }).unwrap();
-    let agy_enabled = lead::send_with_scheduled_autorun(&agy_home, &request(&agy_project, "예약"), agy_spawner.as_ref(), &start).unwrap();
-    assert!(agy_enabled.iter().any(|e| matches!(e, LeadEvent::AutoRun { reason: Some(reason), .. } if reason.contains("예약에서는 Antigravity"))));
-    assert!(!agy_enabled.iter().any(|e| matches!(e, LeadEvent::Dispatch { .. })));
+    let (agy_home, agy_project) = setup("agy-lead");
     let agy_lead = SendRequest { provider: ProviderId::Agy, ..request(&agy_project, "예약") };
-    assert!(lead::send_with_scheduled_autorun(&agy_home, &agy_lead, agy_spawner.as_ref(), &start).is_err());
-    assert!(lead::send(&agy_home, &agy_lead, agy_spawner.as_ref()).unwrap_err().contains("Antigravity"));
+    assert_eq!(lead::check_request(&agy_home, &agy_lead), Ok(()), "Antigravity leads like the others (ADR-0055)");
     starts.store(0, Ordering::SeqCst);
     let yolo = SendRequest { yolo: true, ..request(&project, "진행") };
     let manual = lead::send(&home, &yolo, spawner.as_ref()).unwrap();
@@ -1227,15 +1214,13 @@ fn plan_blocks() {
 }
 
 fn prompts() {
-    let input = PromptInput { project: "C:/p", text: "할 일", attachments: &[], agy_workers_allowed: false, budget: &["codex 여유 있음".into()], runs: &[], runs_file: None, runs_error: None, result_tools: false, resumed: false, history: &[], missed: &[], design: None, yolo: false, approvals: false, overview: None, forwarded: false, review: None };
+    let input = PromptInput { project: "C:/p", text: "할 일", attachments: &[], budget: &["codex 여유 있음".into()], runs: &[], runs_file: None, runs_error: None, result_tools: false, resumed: false, history: &[], missed: &[], design: None, yolo: false, approvals: false, overview: None, forwarded: false, review: None };
     let first = build(&input);
     for part in ["[O 총괄]", "프로젝트: C:/p", "```o-plan", "읽기만", "codex 여유 있음", "사용자:\n할 일"] {
         assert!(first.contains(part), "{part}");
     }
     let next = build(&PromptInput { resumed: true, budget: &[], ..input });
-    let enabled = build(&PromptInput { agy_workers_allowed: true, ..input });
-    assert!(enabled.contains("claude|codex|agy|opencode|devin") && enabled.contains("완료 파일") && enabled.contains("후속 지시를 받지"));
-    assert!(first.contains("작업 에이전트가 꺼져"));
+    assert!(first.contains("claude|codex|agy|opencode|devin"));
     assert!(!next.contains("```o-plan") && next.ends_with("사용자:\n할 일"));
     let (home, project) = setup("plan-notice");
     let mut plan = good_plan();

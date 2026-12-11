@@ -5,31 +5,21 @@ use o_guard::rules::{code_rules, find_hits, is_allowed_path, OWNER, PROJECT_REMO
 use o_guard::{review, GitProbe};
 use serde_json::{json, Value};
 
-/// A project_O checkout on `name`; protected-branch checkouts are mirrors.
+/// A project_O checkout on `name`.
 struct OnBranch(&'static str);
 
 impl GitProbe for OnBranch {
     fn branch(&self, _dir: &str) -> String {
         self.0.to_string()
     }
-    fn is_mirror(&self, _dir: &str) -> bool {
-        READ_ONLY_BRANCHES.contains(&self.0)
-    }
 }
 
-/// Folders under C:/ws/test_2 are a mirror on test_2; everything else is younchan.
+/// Folders under C:/ws/test_2 are a checkout on test_2; everything else is younchan.
 struct ByFolder;
-
-fn in_mirror(dir: &str) -> bool {
-    dir.replace('\\', "/").starts_with("C:/ws/test_2")
-}
 
 impl GitProbe for ByFolder {
     fn branch(&self, dir: &str) -> String {
-        if in_mirror(dir) { "test_2" } else { "younchan" }.to_string()
-    }
-    fn is_mirror(&self, dir: &str) -> bool {
-        in_mirror(dir)
+        if dir.replace('\\', "/").starts_with("C:/ws/test_2") { "test_2" } else { "younchan" }.to_string()
     }
 }
 
@@ -39,8 +29,17 @@ impl GitProbe for OtherRepoOnMain {
     fn branch(&self, _dir: &str) -> String {
         "main".to_string()
     }
-    fn is_mirror(&self, _dir: &str) -> bool {
-        false
+}
+
+/// project_O lives under C:/repo; C:/other is another repository on main.
+struct TwoRepos;
+
+impl GitProbe for TwoRepos {
+    fn branch(&self, _dir: &str) -> String {
+        "main".to_string()
+    }
+    fn repo_kind(&self, dir: &str) -> Option<bool> {
+        if dir.starts_with("C:/repo") { Some(true) } else if dir.starts_with("C:/other") { Some(false) } else { None }
     }
 }
 
@@ -128,9 +127,7 @@ fn provider_rules_skip_text_searches_messages_and_non_agent_switches() {
 }
 
 #[test]
-fn verbatim_paths_still_reach_mirrors_and_state_folders() {
-    let input = json!({"tool_name":"Write", "cwd":"C:/repo", "tool_input":{"file_path":r"\\?\C:\ws\test_2\src\a.rs","content":"x"}});
-    assert!(blocked(&input, &ByFolder));
+fn verbatim_paths_still_reach_state_folders() {
     assert!(o_guard::hook::within_state(r"\\?\C:\State\runs\r1\plan.json", "C:/State"));
     assert!(o_guard::hook::within_state(r"\\?\UNC\server\share\state\runs\r1", "//server/share/state"));
     assert!(!o_guard::hook::within_state("C:/State-project/readme", "C:/State"));
@@ -221,89 +218,17 @@ fn hook_enforces_branch_names() {
     assert!(passes(&bash("git branch -d younchan-old"), &OnBranch("younchan")));
 }
 
+/// A protected-branch checkout is an ordinary folder (ADR-0056): files may change there, while
+/// commits and pushes to the protected branch are still refused.
 #[test]
-fn protected_branch_checkouts_are_read_only_for_agents() {
-    let mirror = |command: &str| json!({ "tool_name": "Bash", "tool_input": { "command": command }, "cwd": "C:/ws/test_2" });
-    let allowed = [
-        "git status",
-        "git pull --ff-only",
-        "git log --oneline -5",
-        "npm test",
-        "node --test tests/x.test.ts",
-        "cargo test -p o-guard",
-        "o status",
-        "git diff 2>&1 | head -20",
-        "ls > /dev/null",
-    ];
-    for ok in allowed {
-        assert!(passes(&mirror(ok), &OnBranch("test_2")), "{ok}");
-    }
-    let sneaky = ["ls & rm -rf src", "echo $(rm -rf src)", "echo `rm -rf src`", "rg --pre=calc x", "git grep -Ocalc x", "git diff --output=f", "grafly build"];
-    let refused = ["git commit -m x", "git pull", "git checkout younchan", "npm install left-pad", "echo hi > notes.md", "rm -rf src", "git status && touch x"];
-    for bad in refused.iter().chain(sneaky.iter()) {
-        assert!(blocked(&mirror(bad), &OnBranch("test_2")), "{bad}");
-    }
-    assert!(blocked(&mirror("sed -i s/a/b/ README.md"), &OnBranch("main")));
-    assert!(passes(&mirror("sed -i s/a/b/ README.md"), &OnBranch("younchan")));
-
-    // An edit is judged by the branch of the folder the file lives in, wherever the session runs.
+fn protected_branch_checkouts_are_ordinary_folders() {
     let write = |file_path: &str| json!({ "tool_name": "Edit", "tool_input": { "file_path": file_path, "new_string": "x" }, "cwd": "C:/ws/younchan" });
-    assert!(blocked(&write("C:/ws/test_2/src/a.ts"), &ByFolder));
-    assert!(blocked(&write("C:\\ws\\test_2\\new\\dir\\b.ts"), &ByFolder));
-    assert!(passes(&write("C:/ws/younchan/src/a.ts"), &ByFolder));
-    let notebook = json!({ "tool_name": "NotebookEdit", "tool_input": { "notebook_path": "C:/ws/test_2/n.ipynb", "new_source": "x" }, "cwd": "C:/ws/younchan" });
-    assert!(blocked(&notebook, &ByFolder));
-
-    // Naming the mirror from another folder is the same as working in it.
-    let elsewhere = |command: &str| json!({ "tool_name": "Bash", "tool_input": { "command": command }, "cwd": "C:/ws/younchan" });
-    assert!(blocked(&elsewhere("git -C C:/ws/test_2 commit -m x"), &ByFolder));
-    assert!(blocked(&elsewhere("git -C \"C:/ws/test_2\" commit -m x"), &ByFolder));
-    assert!(blocked(&elsewhere("rm C:/ws/test_2/src/a.ts"), &ByFolder));
-    assert!(passes(&elsewhere("git -C C:/ws/test_2 status"), &ByFolder));
-}
-
-/// Relative targets are resolved against the folder the command runs in, following `cd`;
-/// a move or path the hook cannot resolve no longer refuses the command (ADR-0053).
-#[test]
-fn relative_shell_targets_reach_the_mirror_too() {
-    let personal = |command: &str| json!({ "tool_name": "Bash", "tool_input": { "command": command }, "cwd": "C:/ws/younchan" });
-    let refused = [
-        "echo x > ../test_2/a.txt",
-        "echo x >../test_2/a.txt",
-        "touch ..\\test_2\\a.txt",
-        "cp a.txt ../test_2/",
-        "cd ../test_2 && touch a.txt",
-        "cd ..\\test_2; Remove-Item a.txt",
-        "Set-Location -Path ../test_2\nRemove-Item a.txt",
-        "cd src && echo x > ../../test_2/a.txt",
-        "git -C ../test_2 commit -m x",
-        "npm install --prefix=../test_2",
-        // More folders than the hook resolves: the absolute paths it names are still checked.
-        "touch C:/x/1 C:/x/2 C:/x/3 C:/x/4 C:/x/5 C:/x/6 C:/x/7 C:/x/8 C:/ws/test_2/a.txt",
-    ];
-    for bad in refused {
-        assert!(blocked(&personal(bad), &ByFolder), "{bad:?}");
-    }
-    let allowed = [
-        // Unresolvable moves or paths are allowed since ADR-0053.
-        "cd $o_guard_unset_dir && touch a.txt",
-        "touch $o_guard_unset_dir/a.txt",
-        "cd - && touch a.txt",
-        "cd $(git rev-parse --show-toplevel) && touch a.txt",
-        "cd ../test_2 && git status",
-        "cat ../test_2/README.md",
-        "git -C ../test_2 log -1",
-        "touch ../younchan-other/a.txt",
-        "echo x > out/a.txt",
-        "cd src && cargo test",
-        "cd ../younchan-other && touch a.txt",
-        "git diff origin/test_2..HEAD -- crates/o-guard/src/hook.rs",
-        "cd $o_guard_unset_dir && git status",
-        "ls C:/x/1 C:/x/2 C:/x/3 C:/x/4 C:/x/5 C:/x/6 C:/x/7 C:/x/8 C:/x/9",
-    ];
-    for ok in allowed {
-        assert!(passes(&personal(ok), &ByFolder), "{ok:?}");
-    }
+    assert!(passes(&write("C:/ws/test_2/src/a.ts"), &ByFolder));
+    let there = |command: &str| json!({ "tool_name": "Bash", "tool_input": { "command": command }, "cwd": "C:/ws/test_2" });
+    assert!(passes(&there("npm install left-pad"), &ByFolder));
+    assert!(passes(&there("git pull --ff-only"), &ByFolder));
+    assert!(blocked(&there("git commit -m x"), &ByFolder));
+    assert!(blocked(&there("git push"), &ByFolder));
 }
 
 /// A patch that moves a file is judged by both ends of the move.
@@ -313,9 +238,6 @@ fn patch_moves_are_checked_at_source_and_destination() {
         let body = format!("*** Begin Patch\n*** Update File: {from}\n*** Move to: {to}\n@@\n-old\n+{line}\n*** End Patch");
         json!({ "tool_name": "apply_patch", "tool_input": { "command": body }, "cwd": "C:/ws/younchan" })
     };
-    assert!(blocked(&patch("src/a.rs", "C:/ws/test_2/src/a.rs", "x"), &ByFolder));
-    assert!(blocked(&patch("src/a.rs", "../test_2/src/a.rs", "x"), &ByFolder));
-    assert!(blocked(&patch("C:/ws/test_2/src/a.rs", "src/a.rs", "x"), &ByFolder));
     assert!(passes(&patch("src/a.rs", "src/b.rs", "x"), &ByFolder));
     // Code only the rule file and its tests may spell, moved out of the allowed folder.
     let bad = format!("let t = \"{OAUTH_TOKEN}\";");
@@ -333,7 +255,7 @@ fn sign_in_files_are_off_limits_to_read_tools_too() {
 }
 
 #[test]
-fn another_repository_on_main_is_not_a_mirror() {
+fn another_repository_on_main_is_ordinary_work() {
     let edit = json!({ "tool_name": "Edit", "tool_input": { "file_path": "C:/other/app/index.html", "new_string": "x" }, "cwd": "C:/ws/younchan" });
     assert!(passes(&edit, &OtherRepoOnMain));
     assert!(PROJECT_REMOTE.is_match("https://github.com/chan12392/project_O.git"));
@@ -382,10 +304,6 @@ fn only_provider_files_may_introduce_bypass_switches() {
 fn reasons_carry_the_korean_wording() {
     let reasons = review(&bash("git push origin main"), &OnBranch("younchan"));
     assert_eq!(reasons, vec!["main에는 직접 push할 수 없습니다. PR로만 바뀝니다 (개인·작업 브랜치 → test_2 또는 test_1_hotfix → test_1 → main, 정식 핫픽스는 main_hotfix → main)".to_string()]);
-    let edit = json!({ "tool_name": "Edit", "tool_input": { "file_path": "C:/ws/test_2/a.rs", "new_string": "x" }, "cwd": "C:/ws/younchan" });
-    let reasons = review(&edit, &ByFolder);
-    assert_eq!(reasons.len(), 1);
-    assert!(reasons[0].starts_with("project_O의 test_1·test_1_hotfix·test_2·main_hotfix·main 작업 폴더는 읽기 전용입니다") && reasons[0].ends_with("(C:/ws/test_2/a.rs)"));
 }
 
 /// A personal checkout whose gh knows PRs 1 (→ main_hotfix), 2 (→ test_2), 3 (→ main),
@@ -399,9 +317,6 @@ struct Gh {
 impl GitProbe for Gh {
     fn branch(&self, _dir: &str) -> String {
         "younchan".to_string()
-    }
-    fn is_mirror(&self, _dir: &str) -> bool {
-        false
     }
     fn pr_base(&self, _dir: &str, selector: Option<&str>, repo: Option<&str>) -> Option<String> {
         if repo.is_some_and(|r| r != "chan12392/project_O") {
@@ -749,11 +664,11 @@ fn a_web_fetch_cannot_reach_a_provider_backend() {
     assert!(passes(&fetch("https://docs.github.com/en/rest"), &git));
 }
 
-/// Worktrees share one config, so a mirror must stay a mirror when a personal checkout renames
-/// or removes `origin`; another repository on main is still ordinary work.
+/// Worktrees share one config, so a project_O checkout stays one when its remote is renamed or
+/// removed; another repository, even a fork with the same name, is not project_O.
 #[test]
-fn a_mirror_stays_one_when_its_remote_is_renamed_or_removed() {
-    let root = std::env::temp_dir().join(format!("o-guard-mirror-{}", std::process::id()));
+fn project_o_is_told_when_its_remote_is_renamed_or_removed() {
+    let root = std::env::temp_dir().join(format!("o-guard-kind-{}", std::process::id()));
     let git = |dir: &std::path::Path, args: &[&str]| {
         let out = std::process::Command::new("git")
             .current_dir(dir)
@@ -773,21 +688,19 @@ fn a_mirror_stays_one_when_its_remote_is_renamed_or_removed() {
         git(&dir, &["commit", "-q", "-m", "x"]);
         dir
     };
-    let mirror = |dir: &std::path::Path| o_guard::is_mirror(&dir.to_string_lossy());
+    let project_o = |dir: &std::path::Path| o_guard::RealGit.repo_kind(&dir.to_string_lossy()) == Some(true);
 
     let project = repository("project", "crates/o-guard/src/rules.rs");
-    assert!(mirror(&project), "no remote at all");
+    assert!(project_o(&project), "no remote at all");
     git(&project, &["remote", "add", "upstream", "https://github.com/chan12392/project_O.git"]);
-    assert!(mirror(&project), "a remote under another name");
-    git(&project, &["switch", "-q", "-c", "younchan"]);
-    assert!(!mirror(&project), "a personal branch");
+    assert!(project_o(&project), "a remote under another name");
 
     let other = repository("other", "README.md");
-    assert!(!mirror(&other));
+    assert!(!project_o(&other));
     git(&other, &["remote", "add", "origin", "https://github.com/someone/else.git"]);
-    assert!(!mirror(&other));
+    assert!(!project_o(&other));
     git(&other, &["remote", "add", "fork", "https://github.com/someone/project_O.git"]);
-    assert!(!mirror(&other), "a fork with the same name is not the official mirror");
+    assert!(!project_o(&other), "a fork with the same name is not project_O");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -841,9 +754,6 @@ impl GitProbe for BypassOpen {
     fn branch(&self, _dir: &str) -> String {
         "younchan".to_string()
     }
-    fn is_mirror(&self, _dir: &str) -> bool {
-        false
-    }
     fn bypass_allowed(&self) -> bool {
         true
     }
@@ -866,4 +776,19 @@ fn bypass_switches_open_only_when_the_person_allows_them() {
     // Every other rule still holds with the switch open.
     assert!(blocked(&bash(&format!("cat ~/.codex/{}", concat!("auth", ".json"))), &BypassOpen));
     assert!(blocked(&bash("git push origin main"), &BypassOpen));
+}
+
+#[test]
+fn branch_flow_rules_stay_with_project_o() {
+    // Another repository worked on from a project_O session keeps its own branch rules.
+    assert!(passes(&bash("cd C:/other && git checkout -b staging && git commit -m x"), &TwoRepos));
+    assert!(passes(&bash("git -C C:/other push origin main"), &TwoRepos));
+    // project_O itself, a temp file named, or a later move: the rules still apply.
+    assert!(blocked(&bash("git commit -m x"), &TwoRepos));
+    assert!(blocked(&bash("git commit -F C:/tmp/msg.txt"), &TwoRepos));
+    assert!(blocked(&bash("git commit -m x; cd C:/other"), &TwoRepos));
+    assert!(blocked(&bash("cd C:/other && git -C C:/repo push origin main"), &TwoRepos));
+    // A session opened in another repository is not project_O's.
+    let other = json!({ "tool_name": "Bash", "tool_input": { "command": "git checkout -b staging" }, "cwd": "C:/other/app" });
+    assert!(passes(&other, &TwoRepos));
 }

@@ -25,7 +25,7 @@ import {
   type Drafts,
   type LeadProvider,
 } from "../../../../src/core/lead.ts";
-import { composerAgentChoices } from "../../../../src/core/terminal.ts";
+import { AGY_TERMINAL, composerAgentChoices } from "../../../../src/core/terminal.ts";
 import { useSettings } from "../../data/settings.ts";
 import { useLeadModels, type LeadState } from "../../data/useLead.ts";
 import { useAgentCheck } from "../../data/agents.ts";
@@ -112,8 +112,8 @@ export function Composer({
   const leadButton = useRef<HTMLButtonElement>(null);
 
   // The message's agent: the one picked here, else Settings → 총괄, else the first that can lead.
-  // Antigravity is terminal-fixed (ADR-0042): never a chat provider, the menu offers it as "Antigravity · 터미널".
-  const chatUsable: LeadProvider[] = usable.filter((id) => id !== "agy");
+  // Antigravity leads in chat like the others (ADR-0055); its official terminal is an extra pick.
+  const chatUsable: LeadProvider[] = usable;
   const agent: LeadProvider | undefined = [picked?.agent, settings.leadAgent, ...chatUsable].find((a): a is LeadProvider => !!a && chatUsable.includes(a));
   // With no chat agent at all the menu stays (Antigravity · 터미널 may still be picked).
   const agyInstalled = Boolean(agents?.some((a) => a.id === "agy" && a.installed));
@@ -373,12 +373,12 @@ export function Composer({
                 groups={[
                   {
                     label: "에이전트",
-                    value: terminal ? "agy" : (agent ?? ""),
+                    value: terminal ? AGY_TERMINAL : (agent ?? ""),
                     onChoose: (v) => {
-                      // "agy" is the terminal lead, not a chat provider (ADR-0042); the pane swaps in.
+                      // The terminal pick opens Antigravity's official terminal (ADR-0042); the pane swaps in.
                       // Choosing it may open the project's first tab; a failure shows here, in the
                       // draft it was chosen in. A chat agent chosen meanwhile is the newer pick (#118).
-                      if (v === "agy") return void Promise.resolve(onTerminal?.(true)).catch((e) => keyNow.current === key && setNotice(errorText(e)));
+                      if (v === AGY_TERMINAL) return void Promise.resolve(onTerminal?.(true)).catch((e) => keyNow.current === key && setNotice(errorText(e)));
                       void onTerminal?.(false);
                       if (isLeadProvider(v)) setPicked({ agent: v, model: settings.leadModels[v] ?? "", effort: effortFor(v, effort) });
                     },
