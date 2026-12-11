@@ -119,7 +119,7 @@ Start-Process -FilePath ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Cur
 | 상태 폴더 | `%LOCALAPPDATA%\project_O`(`store::default_home()`), `%LOCALAPPDATA%\project_O-agents`(예전 project_O 프로필, ADR-0052 이후 쓰지 않음), `%LOCALAPPDATA%\project_O-lead`(총괄 첨부·계획), `%LOCALAPPDATA%\project_O-term`(터미널 카드), `%LOCALAPPDATA%\local.project-o.desktop`(WebView2, 식별자 이름) |
 | 릴리스 | `.github/workflows/release.yml`: `test_1` push·`test_1`에서의 수동 실행(다른 ref에서 실행하면 job이 건너뛰어 아무것도 게시하지 않음) → `guard.yml` 전체 검사 → 빌드(서명 비밀이 있으면 서명) → 설치 연기 시험 → 빌드 증명(`actions/attest-build-provenance`) → 태그 `test_1-<yyyyMMdd(UTC)>-<sha7>` 프리릴리스, 첨부 `project_O_<앱 버전>_x64-setup.exe`, 아티팩트 `project_O-setup`. 같은 날 같은 커밋을 다시 돌리면 파일만 바꾼다 |
 | 설치 시험(PR) | `.github/workflows/installer.yml`: 설치 관련 경로를 바꾼 PR과 수동 실행 → 서명 없는 빌드 → `scripts/installer/smoke-test.ps1`(릴리스와 같은 연기 시험) → `scripts/test-installer.ps1`. 읽기 전용 토큰, 비밀·환경·게시·증명 없음 |
-| 버전 | 앱 버전은 `app/src-tauri/Cargo.toml`의 `version`(현재 0.3.0)과 `app/package.json`. 크레이트는 워크스페이스 버전을 따른다 |
+| 버전 | 앱 버전은 `app/src-tauri/Cargo.toml`의 `version`(현재 0.4.0)과 `app/package.json`. 크레이트는 워크스페이스 버전을 따른다 |
 
 ## 문제 알리기
 
