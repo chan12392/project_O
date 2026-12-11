@@ -377,14 +377,8 @@ export function PlanDetails({ plan }: { plan: Extract<LeadItem, { kind: "plan" }
                   </th>
                   <td className="px-2 py-2.5 whitespace-nowrap">{PROVIDER_NAME[card.provider as keyof typeof PROVIDER_NAME] ?? card.provider}</td>
                   <td className="px-2 py-2.5 whitespace-nowrap text-muted-foreground @max-md:hidden">
-                    {card.provider === "agy" ? (
-                      "터미널 실행 · 지정 없음"
-                    ) : (
-                      <>
-                        {card.model || "기본 모델"}
-                        {card.effort ? ` · ${EFFORT_WORD[card.effort] ?? card.effort}` : ""}
-                      </>
-                    )}
+                    {card.model || "기본 모델"}
+                    {card.effort ? ` · ${EFFORT_WORD[card.effort] ?? card.effort}` : ""}
                   </td>
                   <td className="px-2 py-2.5 pr-4">
                     <CardTask task={card.task} />

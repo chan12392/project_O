@@ -646,6 +646,13 @@ export function liveRuns(): Plugin {
           if (percent !== null) args.push("--percent", percent);
           return void o(args).then((out) => send(res, 200, out), error(res));
         }
+        if (req.method === "GET" && path === "/delete-folder") return void o(["sweep", "--delete-folder", "--json"]).then((out) => send(res, 200, out), error(res));
+        if (req.method === "POST" && path === "/delete-folder") {
+          // delete 폴더 (ADR-0054): `o sweep --delete-folder <전체 경로>|default`; o checks the path again.
+          const value = query.get("path")?.trim();
+          if (!value) return send(res, 400, JSON.stringify({ error: "delete 폴더 경로가 없습니다" }));
+          return void o(["sweep", "--delete-folder", value, "--json"]).then((out) => send(res, 200, out), error(res));
+        }
         if (req.method === "GET" && path === "/billing") return void o(["billing", "--json"]).then((out) => send(res, 200, out), error(res));
         if (req.method === "GET" && path === "/fallback") return void o(["fallback", "--json"]).then((out) => send(res, 200, out), error(res));
         if (req.method === "POST" && path === "/fallback") {
@@ -678,10 +685,6 @@ export function liveRuns(): Plugin {
             })();
             return;
           }
-        // Antigravity state is read-only here: a local process can forge Origin, so the
-        // dev server cannot tell a person from an agent (ADR-0042 구현 메모). `o agy`
-        // changes run through the Tauri command or `o` itself.
-        if (req.method === "GET" && path === "/agy") return void o(["agy", "--json"]).then((out) => send(res, 200, out), error(res));
         if (path === "/term" || path?.startsWith("/term/")) {
           return void term(req, res, path, query).then((handled) => (handled ? undefined : next()), error(res));
         }

@@ -129,7 +129,6 @@ fn target_with_depth(home: &Path, run: &str, card_id: &str, depth: usize, source
     let plan = source.plan;
     let index = plan.cards.iter().position(|item| item.id == card_id).ok_or("해당 작업을 찾지 못했습니다")?;
     let mut card = plan.cards[index].clone();
-    if crate::providers::get(card.provider).terminal_card() { return Err("터미널 카드는 후속 지시를 받지 않습니다".into()); }
     let events = read_events(home, run);
     let last_end = events.iter().rev().find_map(|event| match event {
         OEvent::CardEnd { card_id, status, result, exit_code, .. } if card_id == &card.id => Some((*status, result.as_deref(), *exit_code)),
@@ -225,7 +224,6 @@ pub fn start(home: &Path, run: &str, card: &str, text: &str, spawn: &super::inpu
     if followup.sources.iter().any(|source| source.clean) { return Err("project_O 프로필(ADR-0052로 삭제)로 실행한 작업은 이어갈 수 없습니다. 새 작업으로 보내세요".into()); }
     let source = followup.sources[0].plan.clone();
     let mut next_card = source.cards.into_iter().find(|item| item.id == card).ok_or("해당 작업을 찾지 못했습니다")?;
-    if crate::providers::get(next_card.provider).terminal_card() { return Err("터미널 카드는 후속 지시를 받지 않습니다".into()); }
     if running {
         if let Some((_, target)) = switches(&events, card).next_back() {
             next_card.provider = target.provider;
@@ -241,7 +239,7 @@ pub fn start(home: &Path, run: &str, card: &str, text: &str, spawn: &super::inpu
     let mut ctx = store::policy_context(home, Utc::now()).map_err(|e| e.to_string())?;
     // Queuing takes no execution slot; real active caps are checked again at launch.
     ctx.active_by_provider.clear();
-    let checked = crate::policy::check_plan_in(&raw, &ctx);
+    let checked = crate::policy::check_plan(&raw, &ctx);
     let plan = checked.plan.ok_or_else(|| checked.violations.iter().map(|v| v.message.as_str()).collect::<Vec<_>>().join(" / "))?;
     let id = store::new_run_id(Utc::now());
     let mut input = super::input::RunInput::new(home, &id, &plan, RunMode::default(), false, false);

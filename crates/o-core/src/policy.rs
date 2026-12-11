@@ -49,8 +49,6 @@ pub const LIMITS: Limits = Limits {
 
 /// The effort ladder, lowest first (the daily budget lowers along it, see `budget`).
 pub const EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
-pub const AGY_UNAVAILABLE: &str = "Antigravity는 제3자 앱을 통한 사용에 관한 Google 정책 때문에 Project O에서 실행할 수 없습니다. Claude 또는 Codex를 선택하세요";
-pub const AGY_WORKERS_DISABLED: &str = "Antigravity 작업 에이전트가 꺼져 있습니다. 설정 → 에이전트 → Antigravity 또는 o agy --workers on --ack에서 켜세요";
 static MODEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._:\-/\[\]]{0,79}$").unwrap());
 static CARD_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9-]{0,31}$").unwrap());
 /// Team-channel names a card must not take: its messages would read as the lead's or as a broadcast.
@@ -83,8 +81,6 @@ pub struct PolicyContext {
     /// Provider → why it spent today's usage budget (ADR-0004, see `budget`).
     pub over_budget: HashMap<ProviderId, String>,
     pub project_exists: Box<dyn Fn(&str) -> bool>,
-    /// Whether the folder is a project_O protected-branch (test_1/test_1_hotfix/test_2/main_hotfix/main) mirror checkout.
-    pub is_mirror: Box<dyn Fn(&str) -> bool>,
     /// O's state folder: a project may neither be inside it nor contain it.
     pub o_home: String,
     /// The user's home: a project may be inside it, never be it or above it.
@@ -92,7 +88,6 @@ pub struct PolicyContext {
     /// The folder a path names on disk (links, junctions and short names
     /// resolved), or the path itself when it cannot be resolved.
     pub resolve: Box<dyn Fn(&str) -> String>,
-    pub agy_workers_allowed: bool,
 }
 
 pub struct Checked {
@@ -271,25 +266,7 @@ pub fn check_plan(input: &Value, ctx: &PolicyContext) -> Checked {
     Checked { plan: Some(plan), violations: Vec::new(), notices: Vec::new() }
 }
 
-/// `check_plan` plus the rules that read more than one card: Antigravity work cards while
-/// they are off (ADR-0042) and the terminal-card model/effort notice.
-pub fn check_plan_in(input: &Value, ctx: &PolicyContext) -> Checked {
-    let mut checked = check_plan(input, ctx);
-    let cards = input.get("cards").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    for card in cards {
-        if !ctx.agy_workers_allowed && card.get("provider").and_then(Value::as_str) == Some("agy") {
-            checked.plan = None;
-            checked.violations.push(Violation { rule: "provider-terms".into(), message: AGY_WORKERS_DISABLED.into(), card_id: card.get("id").and_then(Value::as_str).map(str::to_string) });
-        }
-    }
-    if cards.iter().any(|card| card.get("provider").and_then(Value::as_str).and_then(ProviderId::parse).is_some_and(|provider| crate::providers::get(provider).terminal_card()) && (card.get("model").is_some_and(|v| !v.is_null()) || card.get("effort").is_some_and(|v| !v.is_null()))) {
-        checked.notices.push("터미널 카드는 model·effort를 적용하지 않습니다(CLI의 현재 설정으로 실행)".into());
-    }
-    checked
-}
-
-/// Whether a folder may be a project: absolute, existing, not a protected mirror, and
-/// neither inside nor around O's state folder or the home folder. A plan's check and the
+/// Whether a folder may be a project: absolute, existing, and neither inside nor around O's state folder or the home folder. A plan's check and the
 /// lead chat (which reads the project) both use it.
 pub fn check_project(project: Option<&str>, ctx: &PolicyContext) -> Vec<Violation> {
     let mut found = Found::default();
@@ -297,12 +274,6 @@ pub fn check_project(project: Option<&str>, ctx: &PolicyContext) -> Vec<Violatio
         Some(project) if is_absolute(project) => {
             if !(ctx.project_exists)(project) {
                 found.add("plan-shape", format!("project 폴더가 없습니다: {project}"), None);
-            } else if (ctx.is_mirror)(project) {
-                found.add(
-                    "read-only-project",
-                    format!("{project}는 project_O의 보호 브랜치(test_1·test_1_hotfix·test_2·main_hotfix·main) 거울 폴더라 작업을 보낼 수 없습니다. 개인 브랜치 폴더를 지정하세요"),
-                    None,
-                );
             } else if reaches_protected(project, ctx) {
                 found.add(
                     "protected-project",

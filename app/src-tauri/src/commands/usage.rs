@@ -16,7 +16,7 @@ pub async fn resource_leases() -> Result<Vec<store::ResourceLease>, String> {
 
 #[tauri::command]
 pub async fn resource_recover(id: String, confirm_exited: bool) -> Result<(), String> {
-    if confirm_exited && o_core::agents::agy::inside_agent() {
+    if confirm_exited && o_core::agents::inside_agent() {
         return Err("에이전트 안에서는 직접 확인 후 복구할 수 없습니다. 사용자가 실행해 주세요".into());
     }
     let id = id.parse::<i64>().ok().filter(|id| *id > 0).ok_or("예약 ID가 올바르지 않습니다")?;
@@ -101,6 +101,21 @@ pub async fn budget_set_percent(percent: Value) -> Result<String, String> {
 #[tauri::command]
 pub async fn budget_set_enabled(enabled: bool) -> Result<String, String> {
     blocking(move || set_budget_enabled(&store::default_home(), enabled)).await?
+}
+
+/// Settings → 일반 → delete 폴더 (`o sweep --delete-folder --json`, ADR-0054).
+#[tauri::command]
+pub async fn sweep_folder_get() -> Result<Value, String> {
+    blocking(|| json!(o_core::sweep::delete_folder_report(&store::default_home()))).await
+}
+
+/// Settings → 일반 → delete 폴더 바꾸기; `null`이면 기본(바탕화면\delete)으로 (`o sweep --delete-folder <경로>|default`).
+#[tauri::command]
+pub async fn sweep_folder_set(path: Option<String>) -> Result<Value, String> {
+    if o_core::agents::inside_agent() {
+        return Err("에이전트 안에서는 delete 폴더를 바꿀 수 없습니다. 사용자가 실행해 주세요".into());
+    }
+    blocking(move || o_core::sweep::set_delete_folder(&store::default_home(), path.as_deref()).map(|report| json!(report))).await?
 }
 
 /// Settings → 에이전트 → RAM 상한 (`o ram --json`, ADR-0037).
@@ -213,7 +228,7 @@ mod tests {
         assert_eq!(on["enabled"], true);
         let off: Value = serde_json::from_str(&set_budget_enabled(&home, false).unwrap()).unwrap();
         assert_eq!(off["enabled"], false);
-        assert!(off["providers"].as_array().unwrap().iter().all(|p| if p["provider"] == "agy" || p["provider"] == "opencode" || p["provider"] == "devin" { p["state"] == "notApplied" } else { p["state"] == "off" }));
+        assert!(off["providers"].as_array().unwrap().iter().all(|p| if p["provider"] == "opencode" || p["provider"] == "devin" { p["state"] == "notApplied" } else { p["state"] == "off" }));
         let again: Value = serde_json::from_str(&budget_json(&home).unwrap()).unwrap();
         assert_eq!((again["enabled"].clone(), again["percent"].clone()), (json!(false), json!(13)));
     }

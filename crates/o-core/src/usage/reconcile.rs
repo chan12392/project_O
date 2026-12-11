@@ -18,7 +18,7 @@ pub struct Change { pub usage_id: String, pub before: f64, pub after: f64, pub c
 pub fn run(home: &Path, selected_run: Option<&str>, project: Option<&str>, apply: bool) -> Result<Vec<Change>, String> {
     if selected_run.is_none() && project.is_none() { return Err("--run 또는 --project로 보정 범위를 명시하세요".into()); }
     if selected_run.is_some_and(|id| !store::is_run_id(id)) { return Err("실행 ID 형식이 올바르지 않습니다".into()); }
-    if apply && crate::agents::agy::inside_agent() { return Err("과거 사용량 적용은 사용자가 직접 실행해야 합니다".into()); }
+    if apply && crate::agents::inside_agent() { return Err("과거 사용량 적용은 사용자가 직접 실행해야 합니다".into()); }
     reconcile(home, selected_run, project, apply).map_err(|e| e.to_string())
 }
 

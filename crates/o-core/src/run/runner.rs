@@ -4,7 +4,6 @@
 //! provider instead of retrying them.
 
 mod card;
-mod terminal_card;
 
 use card::{run_card, Slot, Start};
 use std::collections::{HashMap, HashSet};
@@ -29,7 +28,7 @@ use super::input::RunInput;
 use crate::usage::UsageWindow;
 use crate::sys::js::{js_string, js_tail, now_iso, parse_time};
 use crate::run::plan::{Card, Plan, ProviderId};
-use crate::policy::{check_plan_in, Violation, LIMITS};
+use crate::policy::{check_plan, Violation, LIMITS};
 use crate::sys::proc;
 use crate::providers::{launch_spec_for, LaunchSpec, StreamReader, TeamChannel};
 use crate::sys::launch::Launch;
@@ -354,7 +353,7 @@ fn run_plan_with_input(input: &RunInput, spawner: Arc<Spawner>, workdir: Workdir
                 let mut check_card = card.clone();
                 check_card.depends_on.clear();
                 let next = Plan { cards: vec![check_card], ..plan.clone() };
-                let validation = check_plan_in(&serde_json::to_value(next).map_err(io::Error::other)?, &policy_context(home, Utc::now())?);
+                let validation = check_plan(&serde_json::to_value(next).map_err(io::Error::other)?, &policy_context(home, Utc::now())?);
                 if !validation.violations.is_empty() {
                     take(&mut pending);
                     emit(ended(&card, CardStatus::Failed, Some(format!("자동 전환 중단: {}", validation.violations.iter().map(|v| v.message.as_str()).collect::<Vec<_>>().join(" / ")))))?;

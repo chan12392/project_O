@@ -320,17 +320,6 @@ pub(crate) fn open_card_tracked(home: &Path, provider: String, project: String, 
     Ok(s)
 }
 
-#[cfg(windows)]
-pub(crate) fn card_worker(home: &Path, id: &str) -> io::Result<(u32, Option<String>)> {
-    let host: Host = read_json(&dir(home, id)?.join("host.json"))?;
-    Ok((host.worker.ok_or_else(|| io::Error::other("터미널 프로세스 ID가 없습니다"))?, host.job))
-}
-
-#[cfg(windows)]
-pub(crate) fn tree_confirmed(home: &Path, id: &str) -> bool { dir(home, id).is_ok_and(|folder| folder.join("tree-exited").is_file()) }
-#[cfg(windows)]
-pub(crate) fn pasted(home: &Path, id: &str) -> bool { dir(home, id).is_ok_and(|folder| folder.join("pasted").is_file()) }
-
 pub fn wait(home: &Path, id: &str, timeout: Duration) -> io::Result<Session> {
     let deadline = Instant::now() + timeout;
     loop {

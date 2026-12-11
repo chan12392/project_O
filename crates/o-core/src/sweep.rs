@@ -1,7 +1,7 @@
 //! 정리 (ADR-0054): merged work branches and worktrees that finished work left behind, found and
-//! removed the way the 백호하네스 does it (branch_sweep, workers_cleanup, orca_cleanup).
+//! removed the way O_harness does it (branch_sweep, workers_cleanup, orca_cleanup).
 //!
-//! - A **worktree** goes when it is a linked worktree, clean, unused for two hours, not on a
+//! - A **worktree** goes when it is a linked worktree, clean, unused for an hour, not on a
 //!   protected or personal branch, not a live O run's checkout, and its commit is already in a
 //!   merge target (origin's default branch, test_2, test_1 or staging) or is the head of a merged
 //!   pull request. Ignored files git would delete with it (other than build output and the
@@ -27,8 +27,8 @@ use crate::sys::proc;
 
 /// A branch touched within the hour may be about to get a worktree.
 pub const BRANCH_IDLE_SECS: u64 = 3600;
-/// A worktree whose HEAD moved within two hours may still be in use.
-pub const WORKTREE_IDLE_SECS: u64 = 2 * 3600;
+/// A worktree whose HEAD moved within the hour may still be in use.
+pub const WORKTREE_IDLE_SECS: u64 = 3600;
 /// Besides origin's default branch, work merged into these counts as merged.
 const MERGE_BRANCHES: [&str; 3] = ["origin/test_2", "origin/test_1", "origin/staging"];
 /// Long-lived branches that are never swept, besides the protected and personal ones.
@@ -97,6 +97,9 @@ pub struct Report {
     /// The folder this run moved files and bundles into, when it did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archive: Option<String>,
+    /// The `delete` folder the archive went into, when this sweep had to make it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made_delete_folder: Option<String>,
 }
 
 fn git_command(dir: &Path, args: &[&str]) -> Command {
@@ -197,6 +200,74 @@ fn disposable(entry: &str) -> bool {
     DISPOSABLE_FILES.contains(&name) || DISPOSABLE_SUFFIXES.iter().any(|s| name.ends_with(s))
 }
 
+/// The key in `<O home>/settings.json` for where sweeps move things before deleting them.
+pub const DELETE_FOLDER_KEY: &str = "deleteFolder";
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteFolderReport {
+    /// Where the next sweep moves files and bundles.
+    pub path: String,
+    /// The folder used when none is set: the Desktop's `delete` folder.
+    pub default: String,
+    /// Whether the person chose `path` (Settings → 일반, `o sweep --delete-folder`).
+    pub custom: bool,
+    /// Whether the folder is there yet; a sweep makes it when it first moves something.
+    pub exists: bool,
+}
+
+/// Desktop/delete, or `<O home>-archive` beside O's state folder on a machine with no Desktop.
+pub fn default_delete_folder(home: &Path) -> PathBuf {
+    let desktop = user_home().join("Desktop");
+    if desktop.is_dir() {
+        desktop.join("delete")
+    } else {
+        let name = home.file_name().map_or_else(|| "project_O".to_string(), |n| n.to_string_lossy().into_owned());
+        home.with_file_name(format!("{name}-archive"))
+    }
+}
+
+fn chosen_delete_folder(home: &Path) -> Option<PathBuf> {
+    let value = crate::usage::budget::read_settings(home).get(DELETE_FOLDER_KEY)?.as_str()?.trim().to_string();
+    let path = PathBuf::from(value);
+    path.is_absolute().then_some(path)
+}
+
+/// The delete folder: the person's choice when it is a full path, else [`default_delete_folder`].
+pub fn delete_folder(home: &Path) -> PathBuf {
+    chosen_delete_folder(home).unwrap_or_else(|| default_delete_folder(home))
+}
+
+pub fn delete_folder_report(home: &Path) -> DeleteFolderReport {
+    let path = delete_folder(home);
+    DeleteFolderReport {
+        exists: path.is_dir(),
+        path: path.to_string_lossy().into_owned(),
+        default: default_delete_folder(home).to_string_lossy().into_owned(),
+        custom: chosen_delete_folder(home).is_some(),
+    }
+}
+
+/// Saves the delete folder; `None` or an empty path goes back to the default. The path must be
+/// full, and not inside O's state folder (whose contents O manages itself).
+pub fn set_delete_folder(home: &Path, path: Option<&str>) -> Result<DeleteFolderReport, String> {
+    let value = match path.map(str::trim).filter(|p| !p.is_empty()) {
+        None => serde_json::Value::Null,
+        Some(p) => {
+            let chosen = PathBuf::from(p);
+            if !chosen.is_absolute() {
+                return Err(format!("delete 폴더는 전체 경로로 적습니다: {p}"));
+            }
+            if chosen.starts_with(home) {
+                return Err(format!("O 상태 폴더 안에는 둘 수 없습니다: {p}"));
+            }
+            serde_json::Value::from(chosen.to_string_lossy().into_owned())
+        }
+    };
+    crate::usage::budget::write_setting(home, DELETE_FOLDER_KEY, value)?;
+    Ok(delete_folder_report(home))
+}
+
 /// Ignored files in a worktree that are not rebuildable output: git would delete them with it.
 pub fn keep_worthy_ignored(path: &Path) -> Result<Vec<String>, String> {
     let listed = git(path, &["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"])?;
@@ -205,24 +276,19 @@ pub fn keep_worthy_ignored(path: &Path) -> Result<Vec<String>, String> {
     Ok(entries)
 }
 
-/// The archive folder: Desktop/delete/project_O-sweep-<time>, or beside O's state folder when
-/// there is no Desktop. Made when first needed.
+/// The archive folder: <delete folder>/project_O-sweep-<time>; see [`delete_folder`]. Made when first needed; a `delete` folder that wasn't there is made too and
+/// named in the report.
 pub struct Archive {
     root: PathBuf,
     made: bool,
+    made_base: bool,
 }
 
 impl Archive {
     pub fn new(home: &Path) -> Archive {
-        let desktop = user_home().join("Desktop");
-        let base = if desktop.is_dir() {
-            desktop.join("delete")
-        } else {
-            let name = home.file_name().map_or_else(|| "project_O".to_string(), |n| n.to_string_lossy().into_owned());
-            home.with_file_name(format!("{name}-archive"))
-        };
+        let base = delete_folder(home);
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        Archive { root: base.join(format!("project_O-sweep-{stamp}")), made: false }
+        Archive { root: base.join(format!("project_O-sweep-{stamp}")), made: false, made_base: false }
     }
     fn folder(&mut self, name: &str) -> Result<PathBuf, String> {
         let mut target = self.root.join(name);
@@ -231,12 +297,19 @@ impl Archive {
             target = self.root.join(format!("{name}.{n}"));
             n += 1;
         }
+        if !self.made && self.root.parent().is_some_and(|base| !base.exists()) {
+            self.made_base = true;
+        }
         fs::create_dir_all(&target).map_err(|e| format!("보관 폴더를 만들지 못했습니다: {e}"))?;
         self.made = true;
         Ok(target)
     }
     pub fn used(&self) -> Option<String> {
         self.made.then(|| self.root.to_string_lossy().into_owned())
+    }
+    /// The `delete` folder, when this archive had to make it.
+    pub fn made_base(&self) -> Option<String> {
+        self.made_base.then(|| self.root.parent().map(|p| p.to_string_lossy().into_owned())).flatten()
     }
 }
 
@@ -495,7 +568,7 @@ pub fn known_repos(home: &Path) -> Vec<PathBuf> {
 pub fn run(home: &Path, repos: &[PathBuf], apply: bool) -> Report {
     let mut archive = Archive::new(home);
     let reports = repos.iter().map(|repo| sweep_repo(home, repo, apply, &mut archive)).collect();
-    Report { applied: apply, repos: reports, archive: archive.used() }
+    Report { applied: apply, repos: reports, archive: archive.used(), made_delete_folder: archive.made_base() }
 }
 
 /// Drops one local branch after saving the commits origin lacks as a verified bundle, with a
@@ -526,6 +599,9 @@ pub fn archive_branch(home: &Path, repo: &Path, branch: &str) -> Result<serde_js
     }
     delete_branch(repo, branch, &tip)?;
     result["archive"] = serde_json::json!(archive.used());
+    if let Some(made) = archive.made_base() {
+        result["madeDeleteFolder"] = serde_json::json!(made);
+    }
     Ok(result)
 }
 
@@ -548,6 +624,6 @@ mod tests {
         for branch in ["main", "test_2", "test_1_hotfix", "younchan", "eunmi", "staging", "develop"] {
             assert!(kept_branch(branch), "{branch}");
         }
-        assert!(!kept_branch("younchan-baekho-port"));
+        assert!(!kept_branch("younchan-session-resume"));
     }
 }

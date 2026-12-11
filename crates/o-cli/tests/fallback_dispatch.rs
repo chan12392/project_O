@@ -96,7 +96,7 @@ fn exercise(base: &Path, scenario: &str) {
     assert_eq!(result["plan"]["cards"][0]["provider"], "claude");
     let ctx = store::policy_context(&home, Utc::now()).unwrap();
     assert!(ctx.cooldowns.contains_key(&ProviderId::Claude));
-    assert!(o_core::policy::check_plan_in(&input, &ctx).plan.is_none());
+    assert!(o_core::policy::check_plan(&input, &ctx).plan.is_none());
     assert!(!home.join("fallback-attempts").exists());
     if scenario == "success" { check_policy_blockers(&home, &input); }
 
@@ -151,7 +151,7 @@ fn check_policy_blockers(home: &Path, input: &Value) {
         assert!(checked.violations.iter().any(|v| v.rule == "active-cap"));
     }
     let mut ctx = store::policy_context(home, Utc::now()).unwrap();
-    ctx.is_mirror = Box::new(|_| true);
+    ctx.project_exists = Box::new(|_| false);
     let checked = fallback::check_plan(home, input, &ctx);
     assert!(checked.plan.is_none());
     assert!(checked.violations.iter().any(|v| v.rule != "provider-cooldown"));
