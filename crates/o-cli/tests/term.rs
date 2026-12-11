@@ -50,14 +50,11 @@ fn detached_lead_survives_cli_and_round_trips() {
     let session: serde_json::Value = serde_json::from_slice(&opened.stdout).unwrap();
     let id = session["id"].as_str().unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
-    let agy_error = root.join("agy-error.txt");
     let paste_error = root.join("paste-error.txt");
-    let commands = format!("\"{}\" agy --workers on --ack 2>\"{}\"\r\"{}\" term paste {} 2>\"{}\"\r", env!("CARGO_BIN_EXE_o"), agy_error.display(), env!("CARGO_BIN_EXE_o"), id, paste_error.display());
+    let commands = format!("\"{}\" term paste {} 2>\"{}\"\r", env!("CARGO_BIN_EXE_o"), id, paste_error.display());
     o_core::term::write(&home, id, commands.as_bytes()).unwrap();
-    while std::fs::metadata(&agy_error).map_or(true, |m| m.len() == 0) || std::fs::metadata(&paste_error).map_or(true, |m| m.len() == 0) { assert!(Instant::now() < deadline, "lead child did not run boundary checks"); thread::sleep(Duration::from_millis(30)); }
-    assert!(std::fs::read_to_string(&agy_error).unwrap().contains("에이전트"));
+    while std::fs::metadata(&paste_error).map_or(true, |m| m.len() == 0) { assert!(Instant::now() < deadline, "lead child did not run boundary checks"); thread::sleep(Duration::from_millis(30)); }
     assert!(std::fs::read_to_string(&paste_error).unwrap().contains("에이전트"));
-    assert!(!o_core::agents::agy::workers_allowed(&home));
     let plans = o_core::lead::files::thread_files(&home, &thread_id).join("plans");
     while !plans.is_dir() { assert!(Instant::now() < deadline, "plan watcher did not start"); thread::sleep(Duration::from_millis(30)); }
     std::fs::write(plans.join("plan.json"), br#"{"title":"test","cards":[{"id":"a","provider":"claude","task":"work"}]}"#).unwrap();

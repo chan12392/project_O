@@ -126,7 +126,7 @@ fn root_of(saved: &Saved, user_home: &Path) -> String {
 }
 
 /// The checks a card's project gets (`policy::check_project`), without O's run counts:
-/// not O's state folder (nor around it), not the home folder itself or above it, no mirror.
+/// not O's state folder (nor around it), not the home folder itself or above it.
 fn refusal(home: &Path, user_home: &Path, path: &str, must_exist: bool) -> Option<String> {
     let folder = normalize_project(&resolved_path(path));
     let inside = |dir: &Path| {
@@ -147,11 +147,9 @@ fn refusal(home: &Path, user_home: &Path, path: &str, must_exist: bool) -> Optio
         cooldowns: HashMap::new(),
         over_budget: HashMap::new(),
         project_exists: if must_exist { Box::new(|p| Path::new(p).is_dir()) } else { Box::new(|_| true) },
-        is_mirror: Box::new(|p| Path::new(p).is_dir() && o_guard::is_mirror(p)),
         o_home: home.to_string_lossy().into_owned(),
         user_home: user_home.to_string_lossy().into_owned(),
         resolve: Box::new(resolved_path),
-        agy_workers_allowed: false,
     };
     check_project(Some(path), &ctx).into_iter().next().map(|v| v.message)
 }

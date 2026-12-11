@@ -4,7 +4,6 @@
 //! vendors' install scripts are shown to the person, never fetched and run here.
 //! Sign-in opens the CLI's own login in a console window the person drives.
 
-pub mod agy;
 pub mod billing;
 pub mod catalog;
 
@@ -124,9 +123,19 @@ fn version(provider: ProviderId, cli: &CliCommand) -> Option<String> {
     status.success().then(|| line.chars().take(80).collect())
 }
 
+/// Whether a lead turn or a card runs this process: the runner's variables, or, when an agent
+/// cleared them, the job the runner started it in (`agent_job`, ADR-0043).
+pub fn inside_agent() -> bool {
+    ["O_AGENT_ROLE", "O_CARD_ID"].iter().any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty())) || crate::sys::agent_job::current().is_some()
+}
+
+/// Whether a card runs this process, by the same two signs.
+pub fn inside_card() -> bool {
+    std::env::var_os("O_CARD_ID").is_some_and(|value| !value.is_empty()) || matches!(crate::sys::agent_job::current(), Some(crate::sys::agent_job::AgentJob::Card(_)))
+}
+
 /// Signed in, per the CLI's own status command with the person's own setup.
 fn login(provider: ProviderId, cli: &CliCommand) -> LoginState {
-    if provider == ProviderId::Agy { return LoginState { logged_in: None, detail: crate::policy::AGY_UNAVAILABLE.into() }; }
     let p = providers::get(provider);
     let mut command = cli_command(cli, p.status_args());
     command.envs(p.check_env().iter().copied());

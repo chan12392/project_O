@@ -11,7 +11,7 @@
 //! - `lead`: the lead chat — a read-only lead CLI proposes plans, the person dispatches (ADR-0008)
 //! - `review`, `sessions`: `o review` and Claude Code sessions as runs
 //! - `projects`: the projects root and registered folders the app lists (ADR-0009)
-//! - `sys`: processes, CLI lookup, JS-compatible formats, mirror sync
+//! - `sys`: processes, CLI lookup, JS-compatible formats
 
 /// This build's O version (`o about`); the desktop app shows it beside its own.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

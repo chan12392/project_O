@@ -174,11 +174,9 @@ fn ctx() -> PolicyContext {
         cooldowns: Default::default(),
         over_budget: Default::default(),
         project_exists: Box::new(|_| true),
-        is_mirror: Box::new(|_| false),
         o_home: "C:/Users/me/AppData/Local/project_O".into(),
         user_home: "C:/Users/me".into(),
         resolve: Box::new(|p: &str| p.to_string()),
-        agy_workers_allowed: false,
     }
 }
 

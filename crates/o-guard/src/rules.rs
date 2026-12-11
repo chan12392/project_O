@@ -81,11 +81,9 @@ pub fn code_rules() -> impl Iterator<Item = &'static Rule> {
 }
 
 /// Protected branches: they only change by merging PRs (no direct commits or
-/// pushes), and checkouts on them are mirrors agents may read and test in,
-/// never change. `test_1_hotfix` is the hotfix lane into test_1 (ADR-0021),
+/// pushes); a checkout on one is an ordinary folder (ADR-0056). `test_1_hotfix` is the hotfix lane into test_1 (ADR-0021),
 /// `main_hotfix` the hotfix lane into main for the official release (ADR-0031).
-/// Keep in sync with .github/workflows/branch-flow.yml and
-/// crates/o-core/src/sys/mirror.rs.
+/// Keep in sync with .github/workflows/branch-flow.yml.
 pub const READ_ONLY_BRANCHES: [&str; 5] = ["test_1", "test_1_hotfix", "test_2", "main_hotfix", "main"];
 
 /// The owner's GitHub login (member A): the only account that may merge into
@@ -95,10 +93,10 @@ pub const READ_ONLY_BRANCHES: [&str; 5] = ["test_1", "test_1_hotfix", "test_2", 
 /// .github/workflows/merge-guard.yml.
 pub const OWNER: &str = "chan12392";
 
-/// Mirrors are project_O checkouts only; other repositories on main are ordinary work.
+/// project_O's own remote: the branch-flow rules apply to its checkouts only (ADR-0053 개정 1).
 pub static PROJECT_REMOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?i)^(?:https://github\.com/{OWNER}/project_O|git@github\.com:{OWNER}/project_O|ssh://git@github\.com/{OWNER}/project_O)(\.git)?/?$")).unwrap());
 
-/// Shell commands an agent may run inside a read-only checkout.
+/// Shell commands that only read: what an agent may run on guard files and O's state folder.
 pub static READ_ONLY_COMMANDS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         r"^git\s+(status|log|diff|show|fetch|rev-parse|ls-files|grep|blame|shortlog|describe)\b",

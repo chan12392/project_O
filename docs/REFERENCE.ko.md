@@ -135,10 +135,9 @@ Orca(MIT)의 디자인 시스템을 따른다: 토큰은 `app/src/styles/orca-th
 | `o budget [--json] [--cached] [--percent 12\|13\|14] [--on\|--off]` | 에이전트별 오늘 사용 예산(주간 한도의 12~14%)·속도·effort 조절, 예산 켜기·끄기 (아래) |
 | `o runs --json` | 모든 실행 기록(화면용) |
 | `o hook` / `o scan --all\|--staged\|--pre-push` | 에이전트 훅 / 정책 검사 |
-| `o sync-mirror <폴더>` | 거울(팀은 `test_2`, 다른 보호 브랜치도 가능) fast-forward (예약 작업용) |
 | `o agents status\|install\|open-login` / `o about` | 에이전트 CLI 설치·로그인 상태, 공식 설치·로그인 창 / 버전과 폴더 위치 (데스크톱 앱과 같은 동작) |
-| `o yolo [--on\|--off] [--bypass on\|off]` | YOLO 모드와 자동 실행 한도, 권한 우회 옵션 허용(사람만, [ADR-0053](decisions/0053-guard-relaxed-to-baekho-harness.md)) |
-| `o sweep [--apply] [--repo <폴더>] [--json]` / `o sweep --archive <브랜치>` | 병합되고 쉰 워크트리·로컬 브랜치 미리 보기와 정리(`--apply`·`--archive`는 사람만, [ADR-0054](decisions/0054-sweep-merged-worktrees-and-branches.md)) |
+| `o yolo [--on\|--off] [--bypass on\|off]` | YOLO 모드와 자동 실행 한도, 권한 우회 옵션 허용(사람만, [ADR-0053](decisions/0053-guard-relaxed-to-o-harness.md)) |
+| `o sweep [--apply] [--repo <폴더>] [--json]` / `o sweep --archive <브랜치>` / `o sweep --delete-folder [<전체 경로>|default]` | 병합되고 쉰 워크트리·로컬 브랜치 미리 보기와 정리(`--apply`·`--archive`·delete 폴더 바꾸기는 사람만, 기본 delete 폴더는 바탕화면\delete이고 설정 → 일반에서도 바꿈, [ADR-0054](decisions/0054-sweep-merged-worktrees-and-branches.md)) |
 
 ### 하루 사용 예산 ([ADR-0004](decisions/0004-daily-usage-budget.md), [ADR-0013](decisions/0013-profile-and-budget-switches.md))
 

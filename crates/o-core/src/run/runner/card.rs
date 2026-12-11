@@ -161,9 +161,6 @@ pub(super) fn run_card(home: &Path, run_id: &str, plan: &Plan, card: &Card, star
             return Ok(CardStatus::Failed);
         }
     }
-    if crate::providers::get(card.provider).terminal_card() {
-        return super::terminal_card::run(home, run_id, plan, card, cwd, context, spawner, dependencies, slot);
-    }
     let checked_plan = Plan { project: cwd.to_string(), ..plan.clone() };
     let mut spec = launch_spec_for(card, &checked_plan, &TeamChannel { run_id, run_dir: &dir_text }, context, yolo);
     // Every isolated checkout builds into one cache beside O's state folder: each card's own
@@ -190,7 +187,6 @@ pub(super) fn run_card(home: &Path, run_id: &str, plan: &Plan, card: &Card, star
         }
     }
     if let Some(target) = &followup {
-        if card.provider == ProviderId::Agy { return Err(io::Error::other(crate::policy::AGY_UNAVAILABLE)); }
         // No session: the card's last session was cut off by a dead runner, so this follow-up
         // starts a fresh one in the same workspace (ADR-0039) and reports it like any new card.
         if let Some(session) = &target.session {
@@ -205,7 +201,10 @@ pub(super) fn run_card(home: &Path, run_id: &str, plan: &Plan, card: &Card, star
                     let at = spec.args.iter().position(|arg| arg == "--").ok_or_else(|| io::Error::other("Devin 인자 형식이 올바르지 않습니다"))?;
                     spec.args.splice(at..at, ["--resume".into(), session.clone()]);
                 }
-                ProviderId::Agy => return Err(io::Error::other(crate::policy::AGY_UNAVAILABLE)),
+                ProviderId::Agy => {
+                    let at = spec.args.iter().rposition(|arg| arg == "-p").ok_or_else(|| io::Error::other("Antigravity 인자 형식이 올바르지 않습니다"))?;
+                    spec.args.splice(at..at, ["--conversation".into(), session.clone()]);
+                }
             }
         }
         emit(OEvent::CardTool { at: now_iso(), card_id: card.id.clone(), name: "O 작업 폴더".into(), summary: cwd.to_string() })?;
@@ -623,7 +622,7 @@ pub(super) fn run_card(home: &Path, run_id: &str, plan: &Plan, card: &Card, star
             checked_card.depends_on.clear();
             let checked = Plan { project: workdir.checked.clone(), cards: vec![checked_card], ..plan.clone() };
             let ctx = policy_context(home, Utc::now()).map_err(|e| e.to_string())?;
-            let validation = check_plan_in(&serde_json::to_value(&checked).map_err(|e| e.to_string())?, &ctx);
+            let validation = check_plan(&serde_json::to_value(&checked).map_err(|e| e.to_string())?, &ctx);
             if !validation.violations.is_empty() { return Err(validation.violations.iter().map(|v| v.message.as_str()).collect::<Vec<_>>().join(" / ")); }
             crate::usage::fallback::claim(home, &format!("run:{run_id}:{}", card.id), &target)?;
             let reservation = match reserve_slot(home, run_id, &next, &workdir.checked, Utc::now()).map_err(|e| e.to_string())? {

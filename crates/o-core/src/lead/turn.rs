@@ -225,7 +225,6 @@ fn send_attempt(home: &Path, req: &SendRequest, spawner: &Spawner, limit: Durati
         text: &user_text,
         attachments: &attachments,
         budget: &budget,
-        agy_workers_allowed: crate::agents::agy::workers_allowed(home),
         runs: &runs,
         runs_file: status_path.as_deref(),
         runs_error: status_error.as_deref(),

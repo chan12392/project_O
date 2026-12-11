@@ -12,16 +12,21 @@ pub const SWEEP: Command = Command {
     name: "sweep",
     usage: "  o sweep [--apply] [--repo <폴더>] [--json]
                              병합이 끝난 워크트리와 로컬 브랜치 정리 (기본 미리 보기, --apply로 실행 — ADR-0054)
-                             워크트리: 깨끗하고 2시간 넘게 쉬었고 test_2·test_1·병합된 PR에 들어간 것
+                             워크트리: 깨끗하고 1시간 넘게 쉬었고 test_2·test_1·병합된 PR에 들어간 것
                              브랜치: origin에서 지워졌고 1시간 넘게 쉬었고 병합된 것 (보호·개인 브랜치 제외)
-                             무시된 파일 중 지워도 되는 것(빌드 결과 등) 밖은 바탕화면 delete 폴더에 먼저 옮김
+                             무시된 파일 중 지워도 되는 것(빌드 결과 등) 밖은 delete 폴더에 먼저 옮김 (없으면 만들고 경로 안내)
                              --repo를 빼면 O에 등록된 프로젝트 저장소 전체, 없으면 현재 폴더의 저장소
   o sweep --archive <브랜치> [--repo <폴더>]
-                             병합되지 않은 브랜치의 커밋을 묶음 파일로 보관한 뒤 지움 (사람만)",
+                             병합되지 않은 브랜치의 커밋을 묶음 파일로 보관한 뒤 지움 (사람만)
+  o sweep --delete-folder [<전체 경로>|default] [--json]
+                             delete 폴더 위치 보기·바꾸기 (기본 바탕화면\\delete, 앱 설정 → 일반과 같음)",
     run: sweep_main,
 };
 
 fn sweep_main(home: &Path, args: &[String]) -> i32 {
+    if args.first().map(String::as_str) == Some("--delete-folder") {
+        return delete_folder_main(home, &args[1..]);
+    }
     let (mut apply, mut as_json) = (false, false);
     let mut repos: Vec<PathBuf> = Vec::new();
     let mut archive: Option<String> = None;
@@ -66,6 +71,9 @@ fn sweep_main(home: &Path, args: &[String]) -> i32 {
                         Some(bundle) => println!("{branch} 지움 — 커밋 {}개를 보관: {bundle}", result["commits"]),
                         None => println!("{branch} 지움 — origin에 없는 커밋이 없어 보관하지 않았습니다"),
                     }
+                    if let Some(made) = result.get("madeDeleteFolder").and_then(|m| m.as_str()) {
+                        println!("delete 폴더가 없어 새로 만들었습니다: {made}");
+                    }
                 }
                 0
             }
@@ -87,6 +95,41 @@ fn sweep_main(home: &Path, args: &[String]) -> i32 {
         return 0;
     }
     print_report(&report);
+    0
+}
+
+/// `o sweep --delete-folder [<경로>|default] [--json]`: shows the folder, or (people only) changes it.
+fn delete_folder_main(home: &Path, args: &[String]) -> i32 {
+    let as_json = args.iter().any(|a| a == "--json");
+    let values: Vec<&String> = args.iter().filter(|a| *a != "--json").collect();
+    if values.len() > 1 {
+        return fail("--delete-folder 뒤에는 경로 하나 또는 default만 씁니다");
+    }
+    let report = match values.first() {
+        None => sweep::delete_folder_report(home),
+        Some(value) => {
+            if super::inside_agent() {
+                return fail("에이전트 안에서는 delete 폴더를 바꿀 수 없습니다. 사용자가 실행해 주세요.");
+            }
+            let path = (value.as_str() != "default").then_some(value.as_str());
+            match sweep::set_delete_folder(home, path) {
+                Ok(report) => report,
+                Err(error) => return fail(&error),
+            }
+        }
+    };
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    } else {
+        let note = if report.custom { "직접 고른 폴더" } else { "기본값" };
+        println!("delete 폴더: {} ({note})", report.path);
+        if !report.exists {
+            println!("아직 없습니다. 정리하며 처음 옮길 때 만들고 경로를 알려 드립니다.");
+        }
+        if report.custom {
+            println!("기본값: {} (되돌리기: o sweep --delete-folder default)", report.default);
+        }
+    }
     0
 }
 
@@ -134,6 +177,9 @@ fn print_report(report: &sweep::Report) {
     }
     if let Some(archive) = &report.archive {
         println!("보관 폴더: {archive}");
+        if let Some(made) = &report.made_delete_folder {
+            println!("delete 폴더가 없어 새로 만들었습니다: {made}");
+        }
     }
     if !report.applied && acted > 0 {
         println!("미리 보기입니다. 실제로 지우려면 o sweep --apply");

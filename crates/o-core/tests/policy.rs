@@ -15,11 +15,9 @@ fn ctx() -> PolicyContext {
         cooldowns: Default::default(),
         over_budget: Default::default(),
         project_exists: Box::new(|_| true),
-        is_mirror: Box::new(|_| false),
         o_home: "C:/Users/me/AppData/Local/project_O".into(),
         user_home: "C:/Users/me".into(),
         resolve: Box::new(|p: &str| p.to_string()),
-        agy_workers_allowed: false,
     }
 }
 
@@ -178,14 +176,8 @@ fn unknown_providers_are_refused() {
 }
 
 #[test]
-fn antigravity_requires_the_worker_setting() {
-    use o_core::policy::check_plan_in;
-    let checked = check_plan_in(&plan(vec![code_card(), design_card()]), &ctx());
-    assert!(checked.plan.is_none());
-    assert!(checked.violations.iter().any(|v| v.rule == "provider-terms" && v.card_id.as_deref() == Some("design") && v.message.contains("o agy --workers on --ack")));
-    let mut enabled = ctx();
-    enabled.agy_workers_allowed = true;
-    assert!(check_plan_in(&plan(vec![code_card(), design_card()]), &enabled).plan.is_some());
+fn antigravity_cards_pass_like_the_others() {
+    assert!(check_plan(&plan(vec![code_card(), design_card()]), &ctx()).plan.is_some());
 }
 
 #[test]
@@ -248,9 +240,7 @@ fn completed_cards_today_do_not_prevent_a_new_plan() {
         record_start(&home, "finished", &format!("c{i}"), ProviderId::Codex, now).unwrap();
     }
     assert_eq!(started_on(&home, now).unwrap(), 75);
-    // A real folder, not PROJECT: the context's mirror probe runs git at the nearest existing
-    // folder, and on Linux `C:/work/demo` is relative, so it climbs to the test's working
-    // directory, which is a test_2 mirror on CI.
+    // A real folder, not PROJECT: the context checks the project exists.
     let project = std::env::temp_dir().join(format!("o-policy-project-{}-{}", std::process::id(), now.timestamp_nanos_opt().unwrap()));
     std::fs::create_dir_all(&project).unwrap();
     let context = policy_context(&home, now).unwrap();
@@ -284,13 +274,6 @@ fn team_messages_follow_the_task_rules_and_stay_inside_the_run() {
 }
 
 #[test]
-fn work_cannot_be_sent_into_a_test_main_mirror() {
-    let mut mirror = ctx();
-    mirror.is_mirror = Box::new(|_| true);
-    assert!(has(&check_plan(&plan(vec![code_card()]), &mirror), "read-only-project"));
-}
-
-#[test]
 fn shape_errors_are_reported_not_thrown() {
     assert!(!check_plan(&json!("not json"), &ctx()).violations.is_empty());
     assert!(!check_plan(&json!({ "title": "t", "project": "relative/path", "cards": [code_card()] }), &ctx()).violations.is_empty());
@@ -321,23 +304,12 @@ fn devin_card() -> Value {
 }
 
 #[test]
-fn terminal_model_and_effort_are_notices() {
-    use o_core::policy::check_plan_in;
-    let mut context = ctx();
-    context.agy_workers_allowed = true;
-    let checked = check_plan_in(&plan(vec![design_card()]), &context);
-    assert!(checked.plan.is_some(), "{:?}", checked.violations);
-    assert_eq!(checked.notices, ["터미널 카드는 model·effort를 적용하지 않습니다(CLI의 현재 설정으로 실행)"]);
-}
-
-#[test]
 fn devin_cards_pass_without_a_profile_notice() {
     // ADR-0052: every card runs with the person's own setup, Devin's included, so no notice.
-    use o_core::policy::check_plan_in;
-    let checked = check_plan_in(&plan(vec![code_card(), devin_card()]), &ctx());
+    let checked = check_plan(&plan(vec![code_card(), devin_card()]), &ctx());
     assert!(checked.plan.is_some());
     assert!(checked.notices.is_empty(), "{:?}", checked.notices);
-    assert!(has(&check_plan_in(&plan(vec![with(devin_card(), "effort", json!("ultra"))]), &ctx()), "plan-shape"));
+    assert!(has(&check_plan(&plan(vec![with(devin_card(), "effort", json!("ultra"))]), &ctx()), "plan-shape"));
     assert!(check_plan(&plan(vec![devin_card()]), &ctx()).plan.is_some());
 }
 

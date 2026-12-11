@@ -1,6 +1,6 @@
 # ADR-0042: 터미널 에이전트 — 채팅 UI가 없는 CLI는 터미널로 띄우고, 파일로 일을 주고받는다
 
-- 상태: 채택 (2026-11-11, 대표 결정으로 구현과 함께)
+- 상태: 채택 (2026-11-11, 대표 결정으로 구현과 함께). §2 터미널 카드와 §3의 Antigravity 작업 에이전트 설정은 [ADR-0055](0055-antigravity-parity.md)로 대체됐다(2026-12-11). 총괄 터미널(§1)은 남는다.
 - 날짜: 2026-11-10
 - 별도 승인 대기 없음 (ADR-0012)
 - 관련: [ADR-0020](0020-antigravity-policy.md)(Antigravity 실행 보류 — 이 결정이 범위를 바꾼다), [ADR-0008](0008-lead-chat.md)(총괄 채팅), [ADR-0016](0016-devin.md)(Devin), [ADR-0022](0022-agent-session-continuations.md)(총괄 후속 지시), [ADR-0002](0002-security-hardening.md)(카드 권한)
@@ -107,6 +107,7 @@ ADR-0020의 "총괄·카드·예약의 Antigravity 실행 중단"을 아래로 �
 
 - 바꾸기: `o agy --workers on --ack` / `o agy --workers off` / `o agy --confirm-paste on|off`, Tauri `agy_set({ workers?, ack?, confirmPaste? })`. 개발 서버에는 없음 — 앱과 `o` 명령에서만 가능하다. 답은 위 보고서다.
 - `workers: true`는 같은 요청에 `ack: true`가 있을 때만 받는다. 끄면 `acknowledgedAt`을 지운다(다시 켤 때 다시 동의).
+- 개정(2026-12-11, ADR-0055): 작업 에이전트는 기본 켜짐이고 `ack` 없이 켜고 끈다. `acknowledgedAt`은 마지막으로 켠 시각이다.
 - 에이전트 환경(`O_AGENT_ROLE`·`O_CARD_ID`)에서는 바꾸기를 거절한다. 읽기는 된다.
 
 **터미널 세션** — `o term …`, Tauri `term_*`, `/api/term/*`

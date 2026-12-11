@@ -1,4 +1,4 @@
-import type { ActionResult, AgentStatus, AgyChange, AgyReport, Backend, BudgetReport, GraphDeepResult, GraphSettings, GraphView, LeadAttachment, LeadDispatched, LeadEvent, LeadModel, LeadProvider, LeadShow, ProjectCheck, ProjectList, ReviewStarted, TermChunk, TermOpenRequest, TermSession, TokenReport, DreamDoc, DreamChange, DreamGraph, DreamInput, DreamList, DreamPage } from "./types.ts";
+import type { ActionResult, AgentStatus, Backend, BudgetReport, GraphDeepResult, GraphSettings, GraphView, LeadAttachment, LeadDispatched, LeadEvent, LeadModel, LeadProvider, LeadShow, ProjectCheck, ProjectList, ReviewStarted, TermChunk, TermOpenRequest, TermSession, TokenReport, DreamDoc, DreamChange, DreamGraph, DreamInput, DreamList, DreamPage } from "./types.ts";
 import { DESKTOP_UPDATES_ONLY, NO_UPDATE_STATUS, type About, type UpdateCheck } from "../updates.ts";
 import { TERM_DESKTOP_ONLY } from "../../../../src/core/terminal.ts";
 
@@ -66,6 +66,8 @@ export const devBackend: Backend = {
     if (change.percent !== undefined) query.set("percent", String(change.percent));
     return fetch(`/api/ram?${query}`, { method: "POST" }).then((r) => json<Awaited<ReturnType<Backend["setRam"]>>>(r));
   },
+  deleteFolder: () => fetch("/api/delete-folder").then((r) => json<Awaited<ReturnType<Backend["deleteFolder"]>>>(r)),
+  setDeleteFolder: (path) => fetch(`/api/delete-folder?${new URLSearchParams({ path: path ?? "default" })}`, { method: "POST" }).then((r) => json<Awaited<ReturnType<Backend["setDeleteFolder"]>>>(r)),
   billing: () => fetch("/api/billing").then((r) => json<Awaited<ReturnType<Backend["billing"]>>>(r)),
   setBilling: (mode) => fetch(`/api/billing?${new URLSearchParams({ mode })}`, { method: "POST" }).then((r) => json<Awaited<ReturnType<Backend["setBilling"]>>>(r)),
   fallback: () => fetch("/api/fallback").then((r) => json<Awaited<ReturnType<Backend["fallback"]>>>(r)),
@@ -99,10 +101,8 @@ export const devBackend: Backend = {
   leadRetry: (runId, messageId) => fetch(`/api/lead/retry?${new URLSearchParams({ run: runId, message: messageId })}`, { method: "POST" }).then((r) => json<{ state: "queued" | "acknowledged" }>(r)),
   leadAnswerApproval: (runId, messageId, text) => fetch(`/api/lead/answer-approval?${new URLSearchParams({ run: runId, message: messageId })}`, { method: "POST", body: text }).then((r) => json<{ id: string }>(r)),
   leadModels: (provider, options) => fetch(`/api/lead/models?${new URLSearchParams({ provider, ...(options?.project ? { project: options.project } : {}), ...(options?.refresh ? { refresh: "true" } : {}) })}`).then((r) => json<Awaited<ReturnType<Backend["leadModels"]>>>(r)),
-  agyGet: () => fetch("/api/agy").then((r) => json<AgyReport>(r)),
   // Human-only operations are not offered by the dev server (ADR-0042 구현 메모):
   // a local process can forge Origin, so it cannot tell a person from an agent.
-  agySet: () => Promise.reject(new Error(TERM_DESKTOP_ONLY)),
   termOpen: () => Promise.reject(new Error(TERM_DESKTOP_ONLY)),
   termList: () => fetch("/api/term").then((r) => json<TermSession[]>(r)),
   termRead: (id, offset) => fetch(`/api/term/read?${new URLSearchParams({ id, offset: String(offset) })}`).then((r) => json<TermChunk>(r)),
