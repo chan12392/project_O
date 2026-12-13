@@ -121,4 +121,10 @@ jobs:
           npm ci --ignore-scripts --prefix app
           npm run build --prefix app
       - name: Rust 테스트 (macOS, 데스크톱 셸 포함)
-        run: cargo test --locked --workspace --no-fail-fast
+        run: |
+          # On macOS tauri-build merges tauri.macos.conf.json, whose externalBin must exist before
+          # project-o compiles. A dev build of `o` is enough here; the build job ships the release one.
+          cargo build --locked -p o-cli
+          mkdir -p app/src-tauri/binaries
+          cp target/debug/o "app/src-tauri/binaries/o-$(rustc -vV | sed -n 's/^host: //p')"
+          cargo test --locked --workspace --no-fail-fast
