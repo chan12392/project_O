@@ -135,7 +135,7 @@ fn card_run(stop: bool) {
             if stop { launch.env("O_PROBE_STOP", "1"); }
             Ok(launch)
         });
-        let _ = send.send(run_plan(&child_home, "run", &plan, None, spawner));
+        let _ = send.send(run_plan(&child_home, "run", &plan, spawner));
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !ready.exists() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(20)); }
@@ -194,7 +194,7 @@ fn card_escaped(hold_pipe: bool) {
             if hold_pipe { launch.env("O_PROBE_HOLD", "1"); }
             Ok(launch)
         });
-        let _ = send.send(run_plan(&child_home, "run", &plan, None, spawner));
+        let _ = send.send(run_plan(&child_home, "run", &plan, spawner));
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !ready.exists() && std::time::Instant::now() < deadline { std::thread::sleep(Duration::from_millis(20)); }
@@ -252,7 +252,7 @@ fn lead_run(mode: &'static str) {
             Ok(launch)
         };
         let project = worker_project.to_str().unwrap();
-        let request = SendRequest { project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, clean: None, yolo: false };
+        let request = SendRequest { project, thread: None, provider: ProviderId::Claude, model: None, effort: None, text: "test", attach: &[], fresh: false, yolo: false };
         let _ = send.send(lead::send(&worker_home, &request, &spawner));
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
