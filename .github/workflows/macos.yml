@@ -1,0 +1,124 @@
+name: macos
+
+# Experimental macOS (Apple Silicon) check: builds project_O.app with the `o` sidecar the way
+# docs/macos-verification-2026-11-05.md did by hand, then checks the result on a throwaway
+# runner. macOS stays source-only (docs/REFERENCE.md): nothing here publishes, signs, notarizes
+# or attests, no secrets reach this job, and the token is read-only. The .app is kept as a
+# short-lived workflow artifact so someone with a Mac can open it.
+#
+# A release build of the workspace takes a while, so pull requests run it only when they touch
+# the macOS inputs below. It is not a required check.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/macos.yml
+      - scripts/prepare-sidecar.mjs
+      - scripts/prepare-local-cli.mjs
+      - app/package.json
+      - app/package-lock.json
+      - app/src-tauri/tauri.conf.json
+      - app/src-tauri/tauri.macos.conf.json
+      - app/src-tauri/Cargo.toml
+      - app/src-tauri/build.rs
+      - crates/o-core/Cargo.toml
+      - crates/o-core/src/sys/**
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Fork PRs run no code here; branch-flow.yml rejects them.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Apple Silicon image. Intel is not built: it was never checked on real hardware.
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: 앱 빌드 (project_O.app, 서명 없음)
+        env:
+          # prepare-sidecar.mjs builds the `o` sidecar with exactly the versions in Cargo.lock.
+          PROJECT_O_LOCKED: "1"
+        run: |
+          npm ci --ignore-scripts
+          npm ci --ignore-scripts --prefix app
+          cd app
+          npm run tauri -- build --config src-tauri/tauri.macos.conf.json -- --locked
+      - name: 앱 연기 시험 (arm64, 동봉 o, 실행 유지)
+        run: |
+          app="target/release/bundle/macos/project_O.app"
+          test -d "$app" || { echo "::error::$app 가 없습니다"; ls -R target/release/bundle || true; exit 1; }
+          for name in project_O o; do
+            bin="$app/Contents/MacOS/$name"
+            test -x "$bin" || { echo "::error::$bin 가 없습니다"; ls -l "$app/Contents/MacOS"; exit 1; }
+            file "$bin" | grep -q arm64 || { echo "::error::$name 가 arm64가 아닙니다: $(file "$bin")"; exit 1; }
+          done
+          for name in LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt; do
+            test -f "$app/Contents/Resources/$name" || { echo "::error::$name 가 앱에 없습니다"; exit 1; }
+          done
+          # The bundled CLI answers with a version.
+          "$app/Contents/MacOS/o" about --json | tee "$RUNNER_TEMP/about.json"
+          node -e 'const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(!a.version) process.exit(1)' "$RUNNER_TEMP/about.json"
+          # The shell starts and is still running after 20 seconds (a crash at startup exits).
+          "$app/Contents/MacOS/project_O" > "$RUNNER_TEMP/app.log" 2>&1 &
+          pid=$!
+          sleep 20
+          if ! kill -0 "$pid" 2>/dev/null; then
+            echo "::error::project_O 가 시작 20초 안에 끝났습니다"
+            cat "$RUNNER_TEMP/app.log"
+            exit 1
+          fi
+          kill "$pid"
+          size=$(du -sm "$app" | cut -f1)
+          echo "macOS 앱: project_O.app (${size} MB, arm64, 서명 없음)" >> "$GITHUB_STEP_SUMMARY"
+      - name: 앱 묶기
+        run: ditto -c -k --keepParent target/release/bundle/macos/project_O.app "$RUNNER_TEMP/project_O-macos-arm64.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: project_O-macos-arm64
+          path: ${{ runner.temp }}/project_O-macos-arm64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  # The macOS-only code (posix_spawn workers, launchd coalitions, path rules) compiles and runs
+  # only here; the linux job cannot see it.
+  test:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: 화면 빌드 (Tauri 크레이트가 app/dist를 싣는다)
+        run: |
+          npm ci --ignore-scripts
+          npm ci --ignore-scripts --prefix app
+          npm run build --prefix app
+      - name: Rust 테스트 (macOS, 데스크톱 셸 포함)
+        run: cargo test --locked --workspace --no-fail-fast
